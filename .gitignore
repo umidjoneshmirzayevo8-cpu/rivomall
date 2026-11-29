@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Django
+*.log
+db.sqlite3
+/backend/media/
+/backend/staticfiles/
+/backend/.env
+.env
+
+# Next.js / Node
+node_modules/
+/frontend/.next/
+/frontend/out/
+/frontend/.env.local
+/frontend/.env*.local
+npm-debug.log*
+
+# Bot
+/bot/.env
+
+# IDEs / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

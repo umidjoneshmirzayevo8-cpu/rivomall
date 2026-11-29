@@ -1,0 +1,1 @@
+"""RivoMall Django configuration package."""

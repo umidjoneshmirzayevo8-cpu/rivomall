@@ -1,0 +1,1 @@
+"""Global store settings management."""
