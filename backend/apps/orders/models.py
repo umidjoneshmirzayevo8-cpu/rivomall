@@ -10,18 +10,31 @@ from apps.common.models import TimeStampedModel
 from apps.common.validators import normalize_phone_number, validate_phone_number
 from apps.products.models import Product
 
+from .region_parser import parse_region_and_city
+
 
 class OrderStatus(models.TextChoices):
     """Order processing and delivery lifecycle statuses."""
 
-    NEW = "NEW", "Yangi"
+    NEW = "NEW", "Yangi buyurtma"
     CONFIRMED = "CONFIRMED", "Tasdiqlandi"
     PREPARING = "PREPARING", "Tayyorlanmoqda"
     ASSIGNED = "ASSIGNED", "Kuryerga biriktirildi"
-    ON_THE_WAY = "ON_THE_WAY", "Yo‘lda"
+    ON_THE_WAY = "ON_THE_WAY", "Yetkazilmoqda"
     DELIVERED = "DELIVERED", "Yetkazildi"
     CANCELLED = "CANCELLED", "Bekor qilindi"
-    RETURNED = "RETURNED", "Qaytarildi"
+    RETURNED = "RETURNED", "Qaytib keldi"
+
+
+class OrderItemStatus(models.TextChoices):
+    """Per-item tracking status for QR/barcode scanning and courier accounting."""
+
+    NEW = "NEW", "Yangi buyurtma"
+    PREPARING = "PREPARING", "Tayyorlanmoqda"
+    DELIVERING = "DELIVERING", "Yetkazilmoqda"
+    SOLD = "SOLD", "Sotildi"
+    RETURNED = "RETURNED", "Qaytib keldi"
+    CANCELLED = "CANCELLED", "Bekor qilindi"
 
 
 class PaymentMethod(models.TextChoices):
@@ -159,6 +172,12 @@ class Order(TimeStampedModel):
         max_length=20, validators=[validate_phone_number], blank=True, default=""
     )
     delivery_address = models.TextField()
+    delivery_region = models.CharField(
+        max_length=100, blank=True, default="", db_index=True
+    )
+    delivery_city = models.CharField(
+        max_length=100, blank=True, default="", db_index=True
+    )
     delivery_landmark = models.CharField(max_length=255, blank=True, default="")
     delivery_latitude = models.DecimalField(
         max_digits=9, decimal_places=6, null=True, blank=True
@@ -175,10 +194,21 @@ class Order(TimeStampedModel):
         upload_to="qrcodes/%Y/%m/", null=True, blank=True
     )
 
+    receipt_printed_at = models.DateTimeField(null=True, blank=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
     assigned_at = models.DateTimeField(null=True, blank=True)
     delivered_at = models.DateTimeField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
     returned_at = models.DateTimeField(null=True, blank=True)
+
+    # Advertising / UTM Attribution (Instagram Target & paid campaigns)
+    utm_source = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    utm_medium = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    utm_campaign = models.CharField(max_length=150, blank=True, default="", db_index=True)
+    utm_content = models.CharField(max_length=150, blank=True, default="")
+    utm_term = models.CharField(max_length=150, blank=True, default="")
+    ad_visitor_id = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    ad_first_visit_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "orders"
@@ -209,6 +239,12 @@ class Order(TimeStampedModel):
             self.customer_phone = normalize_phone_number(self.customer_phone)
         if not self.order_number:
             self.order_number = f"RM-{uuid.uuid4().hex[:8].upper()}"
+        if not self.delivery_region or not self.delivery_city:
+            parsed_region, parsed_city = parse_region_and_city(self.delivery_address)
+            if not self.delivery_region:
+                self.delivery_region = parsed_region
+            if not self.delivery_city:
+                self.delivery_city = parsed_city
         super().save(*args, **kwargs)
 
     def __str__(self) -> str:
@@ -216,7 +252,7 @@ class Order(TimeStampedModel):
 
 
 class OrderItem(TimeStampedModel):
-    """Snapshot of a purchased product line at checkout time."""
+    """Snapshot of a purchased product line at checkout time with unique barcode tracking."""
 
     order = models.ForeignKey(
         Order,
@@ -235,6 +271,21 @@ class OrderItem(TimeStampedModel):
     quantity = models.PositiveIntegerField()
     total_price_snapshot = models.DecimalField(max_digits=14, decimal_places=2)
 
+    barcode_code = models.CharField(
+        max_length=64, unique=True, db_index=True, blank=True, null=True
+    )
+    item_status = models.CharField(
+        max_length=20,
+        choices=OrderItemStatus.choices,
+        default=OrderItemStatus.NEW,
+        db_index=True,
+    )
+    sold_quantity = models.PositiveIntegerField(default=0)
+    returned_quantity = models.PositiveIntegerField(default=0)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
+    sold_at = models.DateTimeField(null=True, blank=True)
+    returned_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         db_table = "order_items"
         verbose_name = "Order Item"
@@ -243,11 +294,40 @@ class OrderItem(TimeStampedModel):
             models.CheckConstraint(
                 condition=Q(quantity__gte=1),
                 name="order_item_qty_gte_1",
-            )
+            ),
+            models.CheckConstraint(
+                condition=Q(returned_quantity__lte=models.F("quantity")),
+                name="order_item_returned_lte_qty",
+            ),
+            models.CheckConstraint(
+                condition=Q(sold_quantity__lte=models.F("quantity")),
+                name="order_item_sold_lte_qty",
+            ),
         ]
 
+    @property
+    def remaining_quantity(self) -> int:
+        return max(0, self.quantity - self.returned_quantity)
+
+    @property
+    def returned_amount(self) -> Decimal:
+        return self.unit_price_snapshot * self.returned_quantity
+
+    @property
+    def sold_amount(self) -> Decimal:
+        return self.unit_price_snapshot * self.sold_quantity
+
+    @property
+    def net_amount(self) -> Decimal:
+        return self.unit_price_snapshot * self.remaining_quantity
+
+    def save(self, *args, **kwargs) -> None:
+        if not self.barcode_code:
+            self.barcode_code = f"ITM-{uuid.uuid4().hex[:8].upper()}"
+        super().save(*args, **kwargs)
+
     def __str__(self) -> str:
-        return f"{self.product_name_snapshot} × {self.quantity}"
+        return f"{self.product_name_snapshot} × {self.quantity} [{self.barcode_code}]"
 
 
 class OrderStatusHistory(models.Model):
@@ -278,3 +358,81 @@ class OrderStatusHistory(models.Model):
 
     def __str__(self) -> str:
         return f"{self.order.order_number}: {self.old_status or 'INIT'} -> {self.new_status}"
+
+
+class AdVisit(models.Model):
+    """Deduplicated visit log for UTM advertising campaigns (no personal PII)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    visitor_id = models.CharField(max_length=64, db_index=True)
+    session_key = models.CharField(max_length=64, db_index=True)
+    utm_source = models.CharField(max_length=100, db_index=True)
+    utm_medium = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    utm_campaign = models.CharField(max_length=150, db_index=True)
+    utm_content = models.CharField(max_length=150, blank=True, default="")
+    utm_term = models.CharField(max_length=150, blank=True, default="")
+    landing_path = models.CharField(max_length=255, blank=True, default="")
+    referrer = models.CharField(max_length=500, blank=True, default="")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="ad_visits",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = "ad_visits"
+        verbose_name = "Ad Visit"
+        verbose_name_plural = "Ad Visits"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "visitor_id",
+                    "session_key",
+                    "utm_source",
+                    "utm_campaign",
+                    "utm_content",
+                ],
+                name="unique_ad_visit_per_session_campaign",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.utm_source}/{self.utm_campaign} [{self.visitor_id[:8]}]"
+
+
+class AdSpend(TimeStampedModel):
+    """Daily advertising spend recorded by a Targetolog (or Admin) for a UTM campaign."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    targetolog = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="ad_spends",
+    )
+    utm_campaign = models.CharField(max_length=150, db_index=True)
+    spend_date = models.DateField(db_index=True)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    note = models.TextField(blank=True, default="")
+
+    class Meta:
+        db_table = "ad_spends"
+        verbose_name = "Ad Spend"
+        verbose_name_plural = "Ad Spends"
+        ordering = ["-spend_date", "-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="ad_spend_amount_gt_0",
+            )
+        ]
+
+    def save(self, *args, **kwargs) -> None:
+        self.utm_campaign = (self.utm_campaign or "").strip().lower()[:150]
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.utm_campaign} — {self.amount} ({self.spend_date})"

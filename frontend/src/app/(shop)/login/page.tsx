@@ -32,13 +32,9 @@ function LoginForm() {
 
   const normalizedResetUsername = resetUsername.trim().replace(/^@+/, "");
 
-  const navigateAfterLogin = (user: User) => {
+  const navigateAfterLogin = (_user: User) => {
     if (nextPath) {
       router.push(nextPath);
-    } else if (user.role === "ADMIN" || user.role === "SUPERADMIN") {
-      router.push("/rivomallmanagementadmin");
-    } else if (user.role === "COURIER") {
-      router.push("/courier");
     } else {
       router.push("/");
     }

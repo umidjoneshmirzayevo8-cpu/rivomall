@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  Headset,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -35,7 +36,7 @@ export function Navbar() {
   const pathname = usePathname();
   const normalizedPath = pathname === "/" ? "/" : pathname.replace(/\/+$/, "");
 
-  const { user, isAuthenticated, isAdmin, isCourier, logout } = useAuth();
+  const { user, isAuthenticated, isAdmin, isOperator, isCourier, logout } = useAuth();
   const { totalItems } = useCart();
   const { theme, toggleTheme } = useTheme();
 
@@ -220,6 +221,16 @@ export function Navbar() {
                       >
                         <LayoutDashboard className="h-4 w-4" />
                         Admin Panel
+                      </Link>
+                    )}
+                    {isOperator && (
+                      <Link
+                        href="/operator"
+                        onClick={() => setUserMenuOpen(false)}
+                        className="mt-1 flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/50"
+                      >
+                        <Headset className="h-4 w-4" />
+                        Operator Panel
                       </Link>
                     )}
                     {isCourier && (

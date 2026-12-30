@@ -24,7 +24,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Modal } from "@/components/ui/Modal";
 import { QrScannerBox } from "@/components/ui/QrScannerBox";
 import { StatusBadge } from "@/components/ui/StatusBadge";
-import type { CourierStats, Order, PaginatedResponse } from "@/types";
+import type { CourierStats, Order, PaginatedResponse, ScanHistoryItem } from "@/types";
 
 export default function CourierDashboardPage() {
   const { showToast } = useToast();
@@ -32,6 +32,8 @@ export default function CourierDashboardPage() {
   const [stats, setStats] = useState<CourierStats | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [activeOnly, setActiveOnly] = useState(true);
+  const [viewTab, setViewTab] = useState<"orders" | "history">("orders");
+  const [scanHistory, setScanHistory] = useState<ScanHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
 
@@ -45,14 +47,16 @@ export default function CourierDashboardPage() {
   const loadCourierData = useCallback(async () => {
     setLoading(true);
     try {
-      const [statsRes, ordersRes] = await Promise.all([
+      const [statsRes, ordersRes, histRes] = await Promise.all([
         apiRequest<CourierStats>("/courier/stats/"),
         apiRequest<PaginatedResponse<Order>>(
           `/courier/orders/${activeOnly ? "?active_only=true" : ""}`
         ),
+        apiRequest<ScanHistoryItem[]>("/courier/scan-history/").catch(() => []),
       ]);
       setStats(statsRes);
       setOrders(ordersRes.results);
+      setScanHistory(histRes);
     } catch {
       setOrders([]);
     } finally {
@@ -144,36 +148,95 @@ export default function CourierDashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* Stats */}
+      {/* Real-time Financial Debt & Delivery Stats */}
       {stats && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {[
-            { label: "Biriktirilgan", value: stats.assigned_count },
-            { label: "Yo‘lda", value: stats.on_the_way_count },
-            { label: "Bugun yetkazildi", value: stats.delivered_today },
-            { label: "Jami yetkazilgan", value: stats.total_delivered },
-          ].map((item) => (
-            <div
-              key={item.label}
-              className="rounded-2xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
-            >
-              <p className="text-xs text-zinc-500">{item.label}</p>
-              <p className="mt-1 text-2xl font-extrabold text-zinc-900 dark:text-white">
-                {item.value}
-              </p>
+        <div className="space-y-3">
+          {stats.finance && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              {[
+                {
+                  label: "Berilgan jami",
+                  value: `${stats.finance.assigned_quantity} dona`,
+                  sub: formatPrice(stats.finance.assigned_amount),
+                  cls: "text-zinc-900 dark:text-white",
+                },
+                {
+                  label: "Sotilgan",
+                  value: `${stats.finance.sold_quantity} dona`,
+                  sub: formatPrice(stats.finance.sold_amount),
+                  cls: "text-emerald-600 dark:text-emerald-400",
+                },
+                {
+                  label: "Qaytarilgan",
+                  value: `${stats.finance.returned_quantity} dona`,
+                  sub: formatPrice(stats.finance.returned_amount),
+                  cls: "text-amber-600 dark:text-amber-400",
+                },
+                {
+                  label: "Joriy qarzdorlik",
+                  value: formatPrice(stats.finance.current_debt),
+                  sub: "Berilgan − Qaytgan − To‘langan",
+                  cls: "text-rose-600 dark:text-rose-400",
+                },
+                {
+                  label: "To‘langan pul",
+                  value: formatPrice(stats.finance.paid_amount),
+                  sub: "Tasdiqlangan to‘lovlar",
+                  cls: "text-emerald-600 dark:text-emerald-400",
+                },
+                {
+                  label: "Qolgan to‘lov",
+                  value: formatPrice(stats.finance.remaining_payment),
+                  sub: "Topshirilishi kerak",
+                  cls: "text-orange-600 dark:text-orange-400",
+                },
+              ].map((card) => (
+                <div
+                  key={card.label}
+                  className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900"
+                >
+                  <p className="text-[11px] font-medium text-zinc-500">{card.label}</p>
+                  <p className={`mt-1 text-base font-extrabold ${card.cls}`}>
+                    {card.value}
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-zinc-400">{card.sub}</p>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[
+              { label: "Biriktirilgan", value: stats.assigned_count },
+              { label: "Yetkazilmoqda", value: stats.on_the_way_count },
+              { label: "Bugun yetkazildi", value: stats.delivered_today },
+              { label: "Qaytib kelgan", value: stats.returned_count ?? 0 },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="rounded-2xl border border-zinc-200/80 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+              >
+                <p className="text-xs text-zinc-500">{item.label}</p>
+                <p className="mt-1 text-2xl font-extrabold text-zinc-900 dark:text-white">
+                  {item.value}
+                </p>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
       {/* Filter Tabs */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex rounded-xl border border-zinc-200 bg-white p-1 dark:border-zinc-800 dark:bg-zinc-900">
           <button
             type="button"
-            onClick={() => setActiveOnly(true)}
+            onClick={() => {
+              setViewTab("orders");
+              setActiveOnly(true);
+            }}
             className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              activeOnly
+              viewTab === "orders" && activeOnly
                 ? "bg-emerald-600 text-white"
                 : "text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
             }`}
@@ -182,20 +245,75 @@ export default function CourierDashboardPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveOnly(false)}
+            onClick={() => {
+              setViewTab("orders");
+              setActiveOnly(false);
+            }}
             className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              !activeOnly
+              viewTab === "orders" && !activeOnly
                 ? "bg-emerald-600 text-white"
                 : "text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
             }`}
           >
             Barchasi
           </button>
+          <button
+            type="button"
+            onClick={() => setViewTab("history")}
+            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              viewTab === "history"
+                ? "bg-emerald-600 text-white"
+                : "text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+            }`}
+          >
+            Skanerlash tarixi ({scanHistory.length})
+          </button>
         </div>
       </div>
 
-      {/* Orders List */}
-      {loading ? (
+      {/* Scan History View */}
+      {viewTab === "history" ? (
+        <div className="rounded-3xl border border-zinc-200/80 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
+          {scanHistory.length === 0 ? (
+            <p className="py-6 text-center text-sm text-zinc-500">
+              Skanerlash tarixi hali bo‘sh.
+            </p>
+          ) : (
+            <div className="divide-y divide-zinc-100 text-xs dark:divide-zinc-800">
+              {scanHistory.map((log) => (
+                <div
+                  key={log.id}
+                  className="flex flex-wrap items-center justify-between gap-2 py-3"
+                >
+                  <div>
+                    <p className="font-semibold text-zinc-900 dark:text-white">
+                      {log.product_name || `#${log.order_number || log.scanned_code}`}{" "}
+                      <span className="font-normal text-zinc-500">
+                        • {log.scan_action_display}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-zinc-500">
+                      {formatDateTime(log.created_at)} • {log.old_status} →{" "}
+                      <strong>{log.new_status}</strong> • Kod:{" "}
+                      <code className="font-mono">{log.scanned_code}</code>
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    {log.quantity_affected > 0 && (
+                      <p className="font-bold">{log.quantity_affected} dona</p>
+                    )}
+                    {Number(log.amount_affected) > 0 && (
+                      <p className="text-[11px] text-zinc-500">
+                        {formatPrice(log.amount_affected)}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : loading ? (
         <p className="py-10 text-center text-sm text-zinc-500">Yuklanmoqda...</p>
       ) : orders.length === 0 ? (
         <EmptyState

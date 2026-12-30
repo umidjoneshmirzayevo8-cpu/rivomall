@@ -19,6 +19,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .nextjs_views import serve_nextjs
+from .seo_views import robots_txt, sitemap_xml
 
 
 class HealthCheckView(APIView):
@@ -52,6 +53,8 @@ class HealthCheckView(APIView):
 
 
 urlpatterns = [
+    path("robots.txt", robots_txt, name="robots-txt"),
+    path("sitemap.xml", sitemap_xml, name="sitemap-xml"),
     path("django-admin/", admin.site.urls),
     path("api/v1/health/", HealthCheckView.as_view(), name="api-health"),
     path("api/v1/auth/", include("apps.authentication.urls")),
@@ -59,19 +62,23 @@ urlpatterns = [
     path("api/v1/settings/", include("apps.settings_app.urls")),
     path("api/v1/orders/", include("apps.orders.urls")),
     path("api/v1/courier/", include("apps.couriers.urls")),
-    # OpenAPI & Swagger Documentation
-    path("api/schema/", SpectacularAPIView.as_view(), name="api-schema"),
-    path(
-        "api/docs/",
-        SpectacularSwaggerView.as_view(url_name="api-schema"),
-        name="swagger-ui",
-    ),
-    path(
-        "api/redoc/",
-        SpectacularRedocView.as_view(url_name="api-schema"),
-        name="redoc",
-    ),
 ]
+
+# Expose OpenAPI schema & Swagger UI only in DEBUG mode or when EXPOSE_API_DOCS=True
+if settings.DEBUG or getattr(settings, "EXPOSE_API_DOCS", False):
+    urlpatterns += [
+        path("api/schema/", SpectacularAPIView.as_view(), name="api-schema"),
+        path(
+            "api/docs/",
+            SpectacularSwaggerView.as_view(url_name="api-schema"),
+            name="swagger-ui",
+        ),
+        path(
+            "api/redoc/",
+            SpectacularRedocView.as_view(url_name="api-schema"),
+            name="redoc",
+        ),
+    ]
 
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

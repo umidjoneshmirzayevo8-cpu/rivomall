@@ -234,12 +234,14 @@ class RegisterSendCodeView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        if CustomUser.objects.filter(telegram_id=tg_id).exists():
+        if CustomUser.objects.filter(
+            telegram_id=tg_id, role=UserRole.CUSTOMER
+        ).exists():
             return Response(
                 {
                     "detail": (
-                        f"@{username} Telegram hisobi allaqachon ro‘yxatdan o‘tgan. "
-                        "Kirish sahifasidan hisobingizga kiring."
+                        f"@{username} Telegram hisobi bilan mijoz akkaunti allaqachon ochilgan. "
+                        "Kirish sahifasidan kiring yoki 'Parolni unutdim' orqali parolni yangilang."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
@@ -378,9 +380,16 @@ class RegisterCompleteView(APIView):
 
         tg_id = verified["telegram_id"]
         tg_username = verified["telegram_username"]
-        if CustomUser.objects.filter(telegram_id=tg_id).exists():
+        if CustomUser.objects.filter(
+            telegram_id=tg_id, role=UserRole.CUSTOMER
+        ).exists():
             return Response(
-                {"detail": "Ushbu Telegram hisob allaqachon ro‘yxatdan o‘tgan."},
+                {
+                    "detail": (
+                        "Ushbu Telegram hisobi bilan mijoz akkaunti allaqachon ochilgan. "
+                        "Kirish sahifasidan 'Parolni unutdim' orqali parolni yangilashingiz mumkin."
+                    )
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

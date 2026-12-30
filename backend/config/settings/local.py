@@ -4,6 +4,8 @@ import os
 from .base import *  # noqa: F401, F403
 
 DEBUG = os.getenv("DJANGO_DEBUG", "True").lower() in ("true", "1", "yes")
+USE_X_FORWARDED_HOST = True
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 STATIC_ROOT.mkdir(parents=True, exist_ok=True)  # noqa: F405
 STORAGES = {
@@ -22,6 +24,7 @@ if os.getenv("DJANGO_USE_SQLITE", "False").lower() in ("true", "1", "yes"):
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",  # noqa: F405
+            "OPTIONS": {"timeout": 20},
         }
     }
 

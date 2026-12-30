@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Eye, QrCode, RefreshCw, Search, Truck } from "lucide-react";
+import { CheckCircle2, Eye, Layers, Printer, QrCode, RefreshCw, Search, ShoppingCart, Truck } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import { printOrderReceipt } from "@/lib/printOrder";
+import { OrderBatchReceiptsPanel } from "@/components/orders/OrderBatchReceiptsPanel";
 import {
   formatDateTime,
   formatPrice,
@@ -10,6 +12,7 @@ import {
   PAYMENT_METHOD_LABEL,
   PAYMENT_STATUS_LABEL,
 } from "@/lib/format";
+import { useAuth } from "@/store/AuthContext";
 import { useToast } from "@/store/ToastContext";
 import { Modal } from "@/components/ui/Modal";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -27,10 +30,13 @@ const ALL_STATUSES: OrderStatus[] = [
 ];
 
 export default function AdminOrdersPage() {
+  const { user } = useAuth();
   const { showToast } = useToast();
+  const printedBy = user?.username || user?.full_name || "Admin";
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [couriers, setCouriers] = useState<User[]>([]);
+  const [viewTab, setViewTab] = useState<"list" | "batch">("list");
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -155,6 +161,15 @@ export default function AdminOrdersPage() {
     }
   };
 
+  const handleQuickPrint = async (id: string) => {
+    try {
+      const detail = await apiRequest<Order>(`/orders/admin/orders/${id}/`);
+      printOrderReceipt(detail, printedBy);
+    } catch {
+      showToast("Buyurtmani chop etish uchun yuklab bo‘lmadi", "error");
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -163,35 +178,66 @@ export default function AdminOrdersPage() {
             Buyurtmalarni boshqarish
           </h1>
           <p className="text-sm text-zinc-500">
-            Status o‘zgartirish, kuryer biriktirish, QR tekshirish va tarix
+            Status o‘zgartirish, kuryer biriktirish, QR tekshirish va ommaviy chek chop etish
           </p>
         </div>
 
-        <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row">
-          <div className="relative flex-1 sm:w-56">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Raqam, ism, telefon..."
-              className="w-full rounded-xl border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm dark:border-zinc-800 dark:bg-zinc-900"
-            />
-          </div>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm sm:w-auto dark:border-zinc-800 dark:bg-zinc-900"
+        <div className="inline-flex rounded-2xl border border-zinc-200 bg-white p-1 text-xs font-semibold dark:border-zinc-800 dark:bg-zinc-900">
+          <button
+            type="button"
+            onClick={() => setViewTab("list")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 transition ${
+              viewTab === "list"
+                ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+            }`}
           >
-            <option value="">Barcha holatlar</option>
-            {ALL_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {ORDER_STATUS_META[s].label}
-              </option>
-            ))}
-          </select>
+            <ShoppingCart className="h-3.5 w-3.5" />
+            Buyurtmalar ro‘yxati
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewTab("batch")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 transition ${
+              viewTab === "batch"
+                ? "bg-orange-500 text-white"
+                : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            Mahsulot va hudud cheklari
+          </button>
         </div>
       </div>
+
+      {viewTab === "batch" ? (
+        <OrderBatchReceiptsPanel printedBy={printedBy} accent="orange" />
+      ) : (
+        <>
+          <div className="flex w-full flex-col gap-2.5 sm:flex-row sm:justify-end">
+            <div className="relative flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Raqam, ism, telefon..."
+                className="w-full rounded-xl border border-zinc-200 bg-white py-2 pl-9 pr-3 text-sm dark:border-zinc-800 dark:bg-zinc-900"
+              />
+            </div>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm sm:w-auto dark:border-zinc-800 dark:bg-zinc-900"
+            >
+              <option value="">Barcha holatlar</option>
+              {ALL_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {ORDER_STATUS_META[s].label}
+                </option>
+              ))}
+            </select>
+          </div>
 
       <div className="rounded-3xl border border-zinc-200/80 bg-white p-3 sm:p-4 dark:border-zinc-800 dark:bg-zinc-900">
         {loading ? (
@@ -233,14 +279,25 @@ export default function AdminOrdersPage() {
                     <span className="truncate text-zinc-500">
                       Kuryer: {ord.courier_name || "Biriktirilmagan"}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => openDetail(ord.id)}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-orange-500/45 bg-orange-500/15 px-3 py-1.5 text-xs font-semibold text-orange-600 transition hover:bg-orange-500/25 dark:border-orange-400/40 dark:text-orange-300"
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                      Ochish
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleQuickPrint(ord.id)}
+                        title="Buyurtmani chop etish"
+                        className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Chop etish
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openDetail(ord.id)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-orange-500/45 bg-orange-500/15 px-3 py-1.5 text-xs font-semibold text-orange-600 transition hover:bg-orange-500/25 dark:border-orange-400/40 dark:text-orange-300"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Ochish
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -291,14 +348,25 @@ export default function AdminOrdersPage() {
                         {formatPrice(ord.final_amount)}
                       </td>
                       <td className="py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openDetail(ord.id)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-orange-500/45 bg-orange-500/15 px-3 py-1.5 text-xs font-semibold text-orange-600 backdrop-blur-md transition hover:border-orange-500/75 hover:bg-orange-500/25 dark:border-orange-400/40 dark:bg-orange-500/15 dark:text-orange-300 dark:hover:border-orange-400/70 dark:hover:bg-orange-500/25"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          Ochish
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleQuickPrint(ord.id)}
+                            title="Buyurtmani chop etish"
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-3 py-1.5 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            Chop etish
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openDetail(ord.id)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-orange-500/45 bg-orange-500/15 px-3 py-1.5 text-xs font-semibold text-orange-600 backdrop-blur-md transition hover:border-orange-500/75 hover:bg-orange-500/25 dark:border-orange-400/40 dark:bg-orange-500/15 dark:text-orange-300 dark:hover:border-orange-400/70 dark:hover:bg-orange-500/25"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            Ochish
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -308,6 +376,8 @@ export default function AdminOrdersPage() {
           </>
         )}
       </div>
+        </>
+      )}
 
       <Modal
         open={Boolean(selectedOrder)}
@@ -343,6 +413,14 @@ export default function AdminOrdersPage() {
                     {formatPrice(selectedOrder.final_amount)}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => printOrderReceipt(selectedOrder, printedBy)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+                    >
+                      <Printer className="h-3 w-3" />
+                      Chop etish
+                    </button>
                     <button
                       type="button"
                       onClick={handleRegenerateQR}

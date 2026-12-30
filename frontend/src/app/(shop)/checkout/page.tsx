@@ -7,6 +7,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Banknote, CheckCircle2, CreditCard, Lock, ShoppingBag } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { formatPrice } from "@/lib/format";
+import { UZBEKISTAN_REGION_NAMES } from "@/lib/regions";
+import { getStoredUtmAttribution } from "@/lib/utm";
 import { useAuth } from "@/store/AuthContext";
 import { useCart } from "@/store/CartContext";
 import { useToast } from "@/store/ToastContext";
@@ -44,6 +46,7 @@ function CheckoutContent() {
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerPhoneSecondary, setCustomerPhoneSecondary] = useState("");
+  const [deliveryRegion, setDeliveryRegion] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [deliveryLandmark, setDeliveryLandmark] = useState("");
   const [deliveryLatitude, setDeliveryLatitude] = useState<number | null>(null);
@@ -130,14 +133,20 @@ function CheckoutContent() {
       ? Number(buyNowItem.product.effective_price) * buyNowItem.quantity
       : subtotal;
 
-  const threshold = Number(storeSetting?.free_delivery_threshold ?? 500000);
   const baseFee = Number(storeSetting?.delivery_base_fee ?? 25000);
-  const calcDelivery = isBuyNow
-    ? threshold > 0 && calcSubtotal >= threshold
-      ? 0
-      : baseFee
-    : estimatedDeliveryFee;
-  const calcTotal = isBuyNow ? calcSubtotal + calcDelivery : estimatedTotal;
+  const rawRegionFee =
+    deliveryRegion && storeSetting?.region_delivery_fees
+      ? storeSetting.region_delivery_fees[deliveryRegion]
+      : undefined;
+  const parsedRegionFee =
+    rawRegionFee !== undefined && String(rawRegionFee).trim() !== ""
+      ? Number(rawRegionFee)
+      : NaN;
+  const calcDelivery =
+    !Number.isNaN(parsedRegionFee) && parsedRegionFee >= 0
+      ? parsedRegionFee
+      : baseFee;
+  const calcTotal = calcSubtotal + calcDelivery;
 
   if (!authLoading && checkoutItems.length === 0) {
     return (
@@ -168,6 +177,10 @@ function CheckoutContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!deliveryRegion) {
+      showToast("Iltimos, yashash viloyatingizni tanlang", "error");
+      return;
+    }
     if (deliveryLatitude === null || deliveryLongitude === null) {
       showToast("Iltimos, xaritadan yetkazib berish joylashuvini belgilang", "error");
       return;
@@ -178,6 +191,7 @@ function CheckoutContent() {
         customer_name: customerName,
         customer_phone: customerPhone,
         customer_phone_secondary: customerPhoneSecondary,
+        delivery_region: deliveryRegion,
         delivery_address: deliveryAddress,
         delivery_landmark: deliveryLandmark,
         delivery_latitude: deliveryLatitude,
@@ -192,6 +206,17 @@ function CheckoutContent() {
             quantity: buyNowItem.quantity,
           },
         ];
+      }
+
+      const utm = getStoredUtmAttribution();
+      if (utm) {
+        payload.utm_source = utm.utm_source;
+        payload.utm_medium = utm.utm_medium;
+        payload.utm_campaign = utm.utm_campaign;
+        payload.utm_content = utm.utm_content;
+        payload.utm_term = utm.utm_term;
+        payload.ad_visitor_id = utm.ad_visitor_id;
+        payload.ad_first_visit_at = utm.ad_first_visit_at;
       }
 
       const order = await apiRequest<Order>("/orders/checkout/", {
@@ -268,6 +293,24 @@ function CheckoutContent() {
                   placeholder="+998911234567"
                   className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm outline-none focus:border-orange-500 dark:border-zinc-800 dark:bg-zinc-950"
                 />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1.5 block text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                  Qaysi viloyatda yashaysiz? *
+                </label>
+                <select
+                  required
+                  value={deliveryRegion}
+                  onChange={(e) => setDeliveryRegion(e.target.value)}
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm outline-none focus:border-orange-500 dark:border-zinc-800 dark:bg-zinc-950"
+                >
+                  <option value="">Viloyatni tanlang...</option>
+                  {UZBEKISTAN_REGION_NAMES.map((region) => (
+                    <option key={region} value={region}>
+                      {region}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="sm:col-span-2">
                 <label className="mb-1.5 block text-xs font-semibold text-zinc-600 dark:text-zinc-400">

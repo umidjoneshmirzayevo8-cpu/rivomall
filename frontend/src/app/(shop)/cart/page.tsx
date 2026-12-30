@@ -13,7 +13,6 @@ export default function CartPage() {
     totalItems,
     subtotal,
     estimatedDeliveryFee,
-    freeDeliveryThreshold,
     estimatedTotal,
     updateQuantity,
     clearCart,
@@ -32,8 +31,6 @@ export default function CartPage() {
       </div>
     );
   }
-
-  const remainingForFree = Math.max(0, freeDeliveryThreshold - subtotal);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 pb-24 sm:px-6 sm:pb-10 lg:px-8">
@@ -140,24 +137,6 @@ export default function CartPage() {
           <h2 className="text-lg font-bold text-zinc-900 dark:text-white">
             Buyurtma xulosasi
           </h2>
-
-          {freeDeliveryThreshold > 0 && (
-            <div className="mt-4 rounded-2xl bg-zinc-50 p-3.5 text-xs dark:bg-zinc-950">
-              {remainingForFree > 0 ? (
-                <p className="text-zinc-600 dark:text-zinc-400">
-                  Tekin yetkazib berish uchun yana{" "}
-                  <strong className="text-orange-600 dark:text-orange-400">
-                    {formatPrice(remainingForFree)}
-                  </strong>{" "}
-                  lik mahsulot qo‘shing.
-                </p>
-              ) : (
-                <p className="font-semibold text-emerald-600 dark:text-emerald-400">
-                  🎉 Sizga yetkazib berish BEPUL!
-                </p>
-              )}
-            </div>
-          )}
 
           <div className="mt-5 space-y-3 border-b border-zinc-100 pb-4 text-sm dark:border-zinc-800">
             <div className="flex justify-between text-zinc-600 dark:text-zinc-400">

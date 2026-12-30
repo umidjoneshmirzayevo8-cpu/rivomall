@@ -11,9 +11,18 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.common.validators import normalize_phone_number, validate_phone_number
 from apps.notifications.services import send_telegram_message
+from apps.orders.region_parser import normalize_canonical_region
 
 def courier_verified_key(verification_token: str) -> str:
     return f"courier_verified:{verification_token}"
+
+
+def operator_verified_key(verification_token: str) -> str:
+    return f"operator_verified:{verification_token}"
+
+
+def targetolog_verified_key(verification_token: str) -> str:
+    return f"targetolog_verified:{verification_token}"
 
 from .models import CourierProfile, CustomerProfile, CustomUser, UserRole
 
@@ -68,6 +77,10 @@ class UserSerializer(serializers.ModelSerializer):
             "role",
             "telegram_id",
             "telegram_username",
+            "assigned_region",
+            "assigned_campaigns",
+            "campaign_list",
+            "commission_percent",
             "avatar",
             "is_active",
             "date_joined",
@@ -168,6 +181,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         password = attrs.get("password") or ""
 
         # 1) Allow login via explicit account username/login
+        preferred_role = self.context.get("preferred_role")
         user = (
             CustomUser.objects.filter(username__iexact=raw_identifier).first()
             if raw_identifier
@@ -180,9 +194,11 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             or any(ch.isalpha() for ch in raw_identifier)
         ):
             clean_uname = raw_identifier.lstrip("@").strip()
-            user = CustomUser.objects.filter(
-                telegram_username__iexact=clean_uname
-            ).first()
+            tg_qs = CustomUser.objects.filter(telegram_username__iexact=clean_uname)
+            if preferred_role:
+                user = tg_qs.filter(role=preferred_role).first() or tg_qs.first()
+            else:
+                user = tg_qs.first()
 
         if user is not None:
             if not user.is_active or not user.check_password(password):
@@ -339,7 +355,10 @@ class BotAuthSyncSerializer(serializers.Serializer):
         tg_id = data["telegram_id"]
         tg_username = data.get("telegram_username", "").lstrip("@").strip()
 
-        user_by_tg = CustomUser.objects.filter(telegram_id=tg_id).first()
+        user_by_tg = (
+            CustomUser.objects.filter(telegram_id=tg_id, role=UserRole.CUSTOMER).first()
+            or CustomUser.objects.filter(telegram_id=tg_id).first()
+        )
         user_by_phone = CustomUser.objects.filter(phone_number=phone).first()
 
         if user_by_tg and user_by_phone and user_by_tg.id != user_by_phone.id:
@@ -409,8 +428,14 @@ def _validate_login_username(
     return cleaned
 
 
-class AdminCourierCreateSerializer(serializers.Serializer):
-    """Admin serializer to onboard a new courier."""
+class _BaseAdminStaffCreateSerializer(serializers.Serializer):
+    """Shared admin serializer to onboard a staff member (Courier or Operator)."""
+
+    target_role: str = ""
+    role_label: str = ""
+    welcome_title: str = ""
+    welcome_body: str = ""
+    verified_key_fn = staticmethod(courier_verified_key)
 
     verification_token = serializers.UUIDField(required=False, allow_null=True)
     username = serializers.CharField(
@@ -424,14 +449,6 @@ class AdminCourierCreateSerializer(serializers.Serializer):
     telegram_username = serializers.CharField(
         max_length=100, required=False, allow_blank=True, default=""
     )
-    vehicle_type = serializers.ChoiceField(
-        choices=CourierProfile.VehicleType.choices,
-        default=CourierProfile.VehicleType.CAR,
-    )
-    vehicle_number = serializers.CharField(
-        max_length=30, required=False, allow_blank=True, default=""
-    )
-    is_available = serializers.BooleanField(default=True)
     is_active = serializers.BooleanField(default=True)
 
     def validate_username(self, value: str | None) -> str | None:
@@ -454,7 +471,7 @@ class AdminCourierCreateSerializer(serializers.Serializer):
     def validate(self, attrs: dict) -> dict:
         token = attrs.get("verification_token")
         if token is not None:
-            verified = cache.get(courier_verified_key(str(token)))
+            verified = cache.get(self.verified_key_fn(str(token)))
             if not verified:
                 raise serializers.ValidationError(
                     {"verification_token": "Telegram tasdiqlash muddati tugagan. Qaytadan kod tasdiqlang."}
@@ -471,11 +488,20 @@ class AdminCourierCreateSerializer(serializers.Serializer):
                     raise serializers.ValidationError(
                         {"telegram_id": "Ushbu Telegram hisob administratorga biriktirilgan."}
                     )
-                if existing_tg_user.role == UserRole.COURIER:
+                if existing_tg_user.role == self.target_role:
                     raise serializers.ValidationError(
-                        {"telegram_id": "Ushbu Telegram hisob allaqachon kuryer sifatida ro‘yxatdan o‘tgan."}
+                        {"telegram_id": f"Ushbu Telegram hisob allaqachon {self.role_label} sifatida ro‘yxatdan o‘tgan."}
                     )
-                # Existing CUSTOMER verified via Telegram can be promoted to COURIER
+                if existing_tg_user.role in (UserRole.COURIER, UserRole.OPERATOR, UserRole.TARGETOLOG):
+                    other_labels = {
+                        UserRole.COURIER: "kuryer",
+                        UserRole.OPERATOR: "operator",
+                        UserRole.TARGETOLOG: "targetolog",
+                    }
+                    other = other_labels[existing_tg_user.role]
+                    raise serializers.ValidationError(
+                        {"telegram_id": f"Ushbu Telegram hisob allaqachon {other} sifatida ro‘yxatdan o‘tgan."}
+                    )
                 promote_user = existing_tg_user
 
         exclude_id = promote_user.id if promote_user is not None else None
@@ -510,13 +536,9 @@ class AdminCourierCreateSerializer(serializers.Serializer):
         attrs["_promote_user"] = promote_user
         return attrs
 
-    @transaction.atomic
-    def create(self, validated_data: dict) -> CustomUser:
+    def _create_staff_user(self, validated_data: dict) -> CustomUser:
         verification_token = validated_data.pop("verification_token", None)
         promote_user: CustomUser | None = validated_data.pop("_promote_user", None)
-        vehicle_type = validated_data.pop("vehicle_type", CourierProfile.VehicleType.CAR)
-        vehicle_number = validated_data.pop("vehicle_number", "")
-        is_available = validated_data.pop("is_available", True)
         password = validated_data.pop("password")
 
         if promote_user is not None:
@@ -527,20 +549,75 @@ class AdminCourierCreateSerializer(serializers.Serializer):
                 "email",
                 "telegram_id",
                 "telegram_username",
+                "assigned_region",
+                "assigned_campaigns",
+                "commission_percent",
                 "is_active",
             ):
                 if field in validated_data:
                     setattr(promote_user, field, validated_data[field])
-            promote_user.role = UserRole.COURIER
+            promote_user.role = self.target_role
             promote_user.set_password(password)
             promote_user.save()
             user = promote_user
         else:
             user = CustomUser.objects.create_user(
-                role=UserRole.COURIER,
+                role=self.target_role,
                 password=password,
                 **validated_data,
             )
+
+        if verification_token is not None:
+            cache.delete(self.verified_key_fn(str(verification_token)))
+
+        if user.telegram_id:
+            login_hint = user.username or user.phone_number
+            welcome_title = self.welcome_title
+            welcome_body = self.welcome_body
+            region_line = (
+                f"\n📍 Viloyat: <b>{user.assigned_region}</b>"
+                if user.assigned_region
+                else ""
+            )
+            transaction.on_commit(
+                lambda: send_telegram_message(
+                    user.telegram_id,
+                    (
+                        f"{welcome_title}\n\n"
+                        f"👤 Ism-familiya: <b>{user.full_name}</b>\n"
+                        f"🔑 Login: <code>{login_hint}</code>\n"
+                        f"📞 Telefon: <code>{user.phone_number}</code>{region_line}\n\n"
+                        f"{welcome_body}"
+                    ),
+                )
+            )
+        return user
+
+
+class AdminCourierCreateSerializer(_BaseAdminStaffCreateSerializer):
+    """Admin serializer to onboard a new courier."""
+
+    target_role = UserRole.COURIER
+    role_label = "kuryer"
+    welcome_title = "🎉 <b>RivoMall — Kuryer akkauntingiz yaratildi!</b>"
+    welcome_body = "Endi /kuryermanagement/ sahifasi orqali kirib o‘zingizga biriktirilgan buyurtmalarni boshqarishingiz mumkin."
+    verified_key_fn = staticmethod(courier_verified_key)
+
+    vehicle_type = serializers.ChoiceField(
+        choices=CourierProfile.VehicleType.choices,
+        default=CourierProfile.VehicleType.CAR,
+    )
+    vehicle_number = serializers.CharField(
+        max_length=30, required=False, allow_blank=True, default=""
+    )
+    is_available = serializers.BooleanField(default=True)
+
+    @transaction.atomic
+    def create(self, validated_data: dict) -> CustomUser:
+        vehicle_type = validated_data.pop("vehicle_type", CourierProfile.VehicleType.CAR)
+        vehicle_number = validated_data.pop("vehicle_number", "")
+        is_available = validated_data.pop("is_available", True)
+        user = self._create_staff_user(validated_data)
         CourierProfile.objects.update_or_create(
             user=user,
             defaults={
@@ -550,29 +627,43 @@ class AdminCourierCreateSerializer(serializers.Serializer):
             },
         )
         user.refresh_from_db()
-
-        if verification_token is not None:
-            cache.delete(courier_verified_key(str(verification_token)))
-
-        if user.telegram_id:
-            login_hint = user.username or user.phone_number
-            transaction.on_commit(
-                lambda: send_telegram_message(
-                    user.telegram_id,
-                    (
-                        "🎉 <b>RivoMall — Kuryer akkauntingiz yaratildi!</b>\n\n"
-                        f"👤 Ism-familiya: <b>{user.full_name}</b>\n"
-                        f"🔑 Login: <code>{login_hint}</code>\n"
-                        f"📞 Telefon: <code>{user.phone_number}</code>\n\n"
-                        "Endi saytda tizimga kirib o‘zingizga biriktirilgan buyurtmalarni boshqarishingiz mumkin."
-                    ),
-                )
-            )
         return user
 
 
-class AdminCourierUpdateSerializer(serializers.Serializer):
-    """Admin serializer to edit courier info, status, and credentials."""
+class AdminOperatorCreateSerializer(_BaseAdminStaffCreateSerializer):
+    """Admin serializer to onboard a new regional operator (strictly one per region)."""
+
+    target_role = UserRole.OPERATOR
+    role_label = "operator"
+    welcome_title = "🎉 <b>RivoMall — Operator akkauntingiz yaratildi!</b>"
+    welcome_body = "Endi /operatormanagement/ sahifasi orqali kirib o‘z viloyatingiz buyurtmalarini boshqarishingiz mumkin."
+    verified_key_fn = staticmethod(operator_verified_key)
+
+    assigned_region = serializers.CharField(max_length=100, required=True, allow_blank=False)
+
+    def validate_assigned_region(self, value: str) -> str:
+        canonical = normalize_canonical_region(value)
+        if not canonical:
+            raise serializers.ValidationError("Iltimos, ro‘yxatdan viloyatni to‘g‘ri tanlang.")
+        existing = CustomUser.objects.filter(
+            role=UserRole.OPERATOR, assigned_region=canonical
+        ).first()
+        if existing is not None:
+            raise serializers.ValidationError(
+                f"«{canonical}» uchun operator allaqachon mavjud ({existing.full_name}). "
+                "Yangi operator ochishdan oldin eskisini o‘chiring."
+            )
+        return canonical
+
+    @transaction.atomic
+    def create(self, validated_data: dict) -> CustomUser:
+        user = self._create_staff_user(validated_data)
+        user.refresh_from_db()
+        return user
+
+
+class _BaseAdminStaffUpdateSerializer(serializers.Serializer):
+    """Shared admin serializer to edit staff credentials and status."""
 
     username = serializers.CharField(
         max_length=64, required=False, allow_blank=True, allow_null=True
@@ -585,13 +676,6 @@ class AdminCourierUpdateSerializer(serializers.Serializer):
     telegram_username = serializers.CharField(
         max_length=100, required=False, allow_blank=True
     )
-    vehicle_type = serializers.ChoiceField(
-        choices=CourierProfile.VehicleType.choices, required=False
-    )
-    vehicle_number = serializers.CharField(
-        max_length=30, required=False, allow_blank=True
-    )
-    is_available = serializers.BooleanField(required=False)
     is_active = serializers.BooleanField(required=False)
 
     def validate_username(self, value: str | None) -> str | None:
@@ -627,24 +711,176 @@ class AdminCourierUpdateSerializer(serializers.Serializer):
         validate_password(value, self.instance)
         return value
 
-    @transaction.atomic
-    def update(self, instance: CustomUser, validated_data: dict) -> CustomUser:
+    def _update_staff_user(self, instance: CustomUser, validated_data: dict) -> CustomUser:
         password = validated_data.pop("password", None)
-        profile_fields = {}
-        for field in ("vehicle_type", "vehicle_number", "is_available"):
-            if field in validated_data:
-                profile_fields[field] = validated_data.pop(field)
-
         for field, value in validated_data.items():
             setattr(instance, field, value)
         if password:
             instance.set_password(password)
         instance.save()
+        return instance
 
+
+class AdminCourierUpdateSerializer(_BaseAdminStaffUpdateSerializer):
+    """Admin serializer to edit courier info, status, and credentials."""
+
+    vehicle_type = serializers.ChoiceField(
+        choices=CourierProfile.VehicleType.choices, required=False
+    )
+    vehicle_number = serializers.CharField(
+        max_length=30, required=False, allow_blank=True
+    )
+    is_available = serializers.BooleanField(required=False)
+
+    @transaction.atomic
+    def update(self, instance: CustomUser, validated_data: dict) -> CustomUser:
+        profile_fields = {}
+        for field in ("vehicle_type", "vehicle_number", "is_available"):
+            if field in validated_data:
+                profile_fields[field] = validated_data.pop(field)
+
+        instance = self._update_staff_user(instance, validated_data)
         if profile_fields:
             CourierProfile.objects.update_or_create(
                 user=instance,
                 defaults=profile_fields,
             )
+        instance.refresh_from_db()
+        return instance
+
+
+class AdminOperatorUpdateSerializer(_BaseAdminStaffUpdateSerializer):
+    """Admin serializer to edit operator info, region, status, and credentials."""
+
+    assigned_region = serializers.CharField(max_length=100, required=False, allow_blank=False)
+
+    def validate_assigned_region(self, value: str) -> str:
+        canonical = normalize_canonical_region(value)
+        if not canonical:
+            raise serializers.ValidationError("Iltimos, ro‘yxatdan viloyatni to‘g‘ri tanlang.")
+        existing = (
+            CustomUser.objects.filter(role=UserRole.OPERATOR, assigned_region=canonical)
+            .exclude(id=self.instance.id)
+            .first()
+        )
+        if existing is not None:
+            raise serializers.ValidationError(
+                f"«{canonical}» uchun operator allaqachon mavjud ({existing.full_name}). "
+                "Avval eskisini o‘chiring."
+            )
+        return canonical
+
+    @transaction.atomic
+    def update(self, instance: CustomUser, validated_data: dict) -> CustomUser:
+        instance = self._update_staff_user(instance, validated_data)
+        instance.refresh_from_db()
+        return instance
+
+
+def _normalize_campaigns_csv(raw: str | list[str]) -> str:
+    """Normalize campaign list into unique lowercase comma-separated slugs."""
+    if isinstance(raw, list):
+        parts = [str(p) for p in raw]
+    else:
+        parts = str(raw or "").replace("\n", ",").split(",")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        slug = part.strip().lower()
+        if slug and slug not in seen:
+            seen.add(slug)
+            cleaned.append(slug)
+    return ",".join(cleaned)
+
+
+def _check_campaign_conflicts(campaigns_csv: str, exclude_user_id=None) -> None:
+    if not campaigns_csv:
+        return
+    requested = set(campaigns_csv.split(","))
+    qs = CustomUser.objects.filter(role=UserRole.TARGETOLOG)
+    if exclude_user_id is not None:
+        qs = qs.exclude(id=exclude_user_id)
+    for other in qs:
+        overlap = requested.intersection(other.campaign_list)
+        if overlap:
+            names = ", ".join(sorted(overlap))
+            raise serializers.ValidationError(
+                {
+                    "assigned_campaigns": (
+                        f"«{names}» UTM kampaniyasi allaqachon boshqa targetologga "
+                        f"({other.full_name}) biriktirilgan."
+                    )
+                }
+            )
+
+
+class AdminTargetologCreateSerializer(_BaseAdminStaffCreateSerializer):
+    """Admin serializer to onboard a Targetolog account via Telegram OTP verification."""
+
+    target_role = UserRole.TARGETOLOG
+    role_label = "targetolog"
+    welcome_title = "🎉 <b>RivoMall — Targetolog akkauntingiz yaratildi!</b>"
+    welcome_body = "Endi /targetmanagement/ sahifasi orqali kirib barcha reklama kampaniyalari statistikasini ko‘rishingiz mumkin."
+    verified_key_fn = staticmethod(targetolog_verified_key)
+
+    assigned_campaigns = serializers.CharField(
+        required=False, allow_blank=True, default=""
+    )
+    commission_percent = serializers.DecimalField(
+        max_digits=5, decimal_places=2, min_value=0, max_value=100, default=0
+    )
+
+    def validate_assigned_campaigns(self, value: str) -> str:
+        return _normalize_campaigns_csv(value)
+
+    @transaction.atomic
+    def create(self, validated_data: dict) -> CustomUser:
+        user = self._create_staff_user(validated_data)
+        user.refresh_from_db()
+        return user
+
+
+class AdminTargetologUpdateSerializer(serializers.Serializer):
+    """Admin serializer to edit Targetolog credentials, commission, and status."""
+
+    username = serializers.CharField(max_length=64, required=False)
+    phone_number = serializers.CharField(max_length=20, required=False)
+    full_name = serializers.CharField(max_length=150, required=False)
+    password = serializers.CharField(write_only=True, min_length=8, required=False)
+    assigned_campaigns = serializers.CharField(required=False, allow_blank=True)
+    commission_percent = serializers.DecimalField(
+        max_digits=5, decimal_places=2, min_value=0, max_value=100, required=False
+    )
+    is_active = serializers.BooleanField(required=False)
+
+    def validate_username(self, value: str) -> str:
+        return _validate_login_username(value, exclude_user_id=self.instance.id)
+
+    def validate_phone_number(self, value: str) -> str:
+        normalized = normalize_phone_number(value)
+        validate_phone_number(normalized)
+        if (
+            CustomUser.objects.filter(phone_number=normalized)
+            .exclude(id=self.instance.id)
+            .exists()
+        ):
+            raise serializers.ValidationError("Ushbu telefon raqami allaqachon mavjud.")
+        return normalized
+
+    def validate_password(self, value: str) -> str:
+        validate_password(value, self.instance)
+        return value
+
+    def validate_assigned_campaigns(self, value: str) -> str:
+        return _normalize_campaigns_csv(value)
+
+    @transaction.atomic
+    def update(self, instance: CustomUser, validated_data: dict) -> CustomUser:
+        password = validated_data.pop("password", None)
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        if password:
+            instance.set_password(password)
+        instance.save()
         instance.refresh_from_db()
         return instance

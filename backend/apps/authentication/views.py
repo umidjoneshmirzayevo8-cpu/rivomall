@@ -1,18 +1,24 @@
 """API views for authentication, user profiles, bot sync, and admin user management."""
+from django.db import transaction
+from django.db.models.deletion import ProtectedError
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated, SAFE_METHODS
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from .models import CustomUser, UserRole
-from .permissions import IsAdminRole, IsBotService
+from .models import CourierProfile, CustomerProfile, CustomUser, UserRole
+from .permissions import IsAdminOrOperator, IsAdminRole, IsBotService
 from .serializers import (
     AdminCourierCreateSerializer,
     AdminCourierUpdateSerializer,
+    AdminOperatorCreateSerializer,
+    AdminOperatorUpdateSerializer,
+    AdminTargetologCreateSerializer,
+    AdminTargetologUpdateSerializer,
     BotAuthSyncSerializer,
     ChangePasswordSerializer,
     CustomerRegisterSerializer,
@@ -50,60 +56,34 @@ class RegisterView(APIView):
         )
 
 
-@extend_schema(tags=["Authentication"], summary="Login with phone number & password")
+@extend_schema(tags=["Authentication"], summary="Customer-only login with phone/login & password")
 class LoginView(TokenObtainPairView):
-    """JWT login endpoint supporting normalized phone numbers."""
+    """JWT login endpoint strictly for CUSTOMER accounts on the public storefront."""
 
     permission_classes = (AllowAny,)
     throttle_scope = "auth"
     serializer_class = CustomTokenObtainPairSerializer
 
-
-class CourierLoginSerializer(serializers.Serializer):
-    """Credentials payload for dedicated courier panel login."""
-
-    login = serializers.CharField(help_text="Telefon raqami yoki login (username)")
-    password = serializers.CharField(write_only=True)
-
-
-class CourierLoginView(APIView):
-    """Authenticate strictly COURIER accounts for /delivermanagement."""
-
-    permission_classes = (AllowAny,)
-    throttle_scope = "auth"
-
-    @extend_schema(
-        tags=["Authentication"],
-        summary="Courier-only login endpoint",
-        request=CourierLoginSerializer,
-        responses={200: OpenApiResponse(description="JWT tokens and courier user")},
-    )
-    def post(self, request):
-        serializer = CourierLoginSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        token_serializer = CustomTokenObtainPairSerializer(
-            data={
-                "phone_number": serializer.validated_data["login"],
-                "password": serializer.validated_data["password"],
-            },
-            context={"request": request},
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(
+            data=request.data,
+            context={"request": request, "preferred_role": UserRole.CUSTOMER},
         )
-        token_serializer.is_valid(raise_exception=True)
-        user = token_serializer.user
+        serializer.is_valid(raise_exception=True)
+        user = serializer.user
 
-        if user.role != UserRole.COURIER:
+        if user.role != UserRole.CUSTOMER:
             return Response(
                 {
                     "detail": (
-                        "Ushbu hisob kuryer sifatida ro‘yxatdan o‘tmagan. "
-                        "Faqat kuryer login va paroli qabul qilinadi."
+                        "Bu sahifa faqat mijozlar kirishi uchun. "
+                        "Kuryer, operator yoki administratorlar o‘z maxsus boshqaruv paneli orqali kirishi kerak."
                     )
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        return Response(token_serializer.validated_data, status=status.HTTP_200_OK)
+        return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
 
 @extend_schema(tags=["Authentication"], summary="Refresh JWT access token")
@@ -233,9 +213,14 @@ class BotSessionView(APIView):
                 {"detail": "telegram_id talab qilinadi."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        user = CustomUser.objects.filter(
-            telegram_id=telegram_id, is_active=True
-        ).first()
+        user = (
+            CustomUser.objects.filter(
+                telegram_id=telegram_id, role=UserRole.CUSTOMER, is_active=True
+            ).first()
+            or CustomUser.objects.filter(
+                telegram_id=telegram_id, is_active=True
+            ).first()
+        )
         if not user:
             return Response(
                 {"detail": "Foydalanuvchi topilmadi."},
@@ -253,9 +238,9 @@ class BotSessionView(APIView):
 
 @extend_schema(tags=["Admin - Customers"])
 class AdminCustomerViewSet(viewsets.ReadOnlyModelViewSet):
-    """Admin read-only endpoints for viewing customer accounts."""
+    """Admin and Operator read-only endpoints for viewing customer accounts."""
 
-    permission_classes = (IsAdminRole,)
+    permission_classes = (IsAdminOrOperator,)
     serializer_class = UserSerializer
     filterset_fields = ("is_active",)
     search_fields = ("full_name", "phone_number", "email", "telegram_username")
@@ -269,8 +254,7 @@ class AdminCustomerViewSet(viewsets.ReadOnlyModelViewSet):
         )
 
 
-@extend_schema(tags=["Admin - Couriers"])
-class AdminCourierViewSet(
+class _BaseAdminStaffViewSet(
     mixins.CreateModelMixin,
     mixins.RetrieveModelMixin,
     mixins.UpdateModelMixin,
@@ -278,39 +262,25 @@ class AdminCourierViewSet(
     mixins.ListModelMixin,
     viewsets.GenericViewSet,
 ):
-    """Admin endpoints for creating, editing, toggling, and deleting couriers."""
+    """Shared admin endpoints for creating, editing, toggling, and deleting staff accounts."""
 
     permission_classes = (IsAdminRole,)
-    filterset_fields = ("is_active", "courier_profile__is_available")
-    search_fields = (
-        "username",
-        "full_name",
-        "phone_number",
-        "telegram_username",
-        "courier_profile__vehicle_number",
-    )
-    ordering_fields = ("date_joined", "full_name")
-
-    def get_queryset(self):
-        return (
-            CustomUser.objects.filter(role=UserRole.COURIER)
-            .select_related("courier_profile")
-            .order_by("-date_joined")
-        )
+    create_serializer_class = None
+    update_serializer_class = None
 
     def get_serializer_class(self):
         if self.action == "create":
-            return AdminCourierCreateSerializer
+            return self.create_serializer_class
         if self.action in ("update", "partial_update"):
-            return AdminCourierUpdateSerializer
+            return self.update_serializer_class
         return UserSerializer
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        courier = serializer.save()
+        staff_user = serializer.save()
         return Response(
-            UserSerializer(courier, context={"request": request}).data,
+            UserSerializer(staff_user, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -321,17 +291,145 @@ class AdminCourierViewSet(
             instance, data=request.data, partial=partial
         )
         serializer.is_valid(raise_exception=True)
-        courier = serializer.save()
-        return Response(UserSerializer(courier, context={"request": request}).data)
+        staff_user = serializer.save()
+        return Response(UserSerializer(staff_user, context={"request": request}).data)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        try:
+            with transaction.atomic():
+                instance.delete()
+        except ProtectedError:
+            with transaction.atomic():
+                CourierProfile.objects.filter(user=instance).delete()
+                CustomerProfile.objects.get_or_create(user=instance)
+                instance.role = UserRole.CUSTOMER
+                instance.assigned_region = ""
+                instance.is_staff = False
+                instance.is_superuser = False
+                instance.save(
+                    update_fields=[
+                        "role",
+                        "assigned_region",
+                        "is_staff",
+                        "is_superuser",
+                        "updated_at",
+                    ]
+                )
+            return Response(
+                {
+                    "detail": (
+                        f"{instance.full_name} ning buyurtmalar tarixi mavjud bo‘lgani uchun "
+                        "xodim roli olib tashlanib, oddiy mijoz (CUSTOMER) hisobiga qaytarildi."
+                    ),
+                    "demoted_to_customer": True,
+                },
+                status=status.HTTP_200_OK,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @extend_schema(
-        summary="Activate or deactivate a courier",
+        summary="Activate or deactivate a staff account",
         request=None,
         responses={200: UserSerializer},
     )
     @action(detail=True, methods=["post"], url_path="toggle-active")
     def toggle_active(self, request, pk=None):
-        courier = self.get_object()
-        courier.is_active = not courier.is_active
-        courier.save(update_fields=["is_active", "updated_at"])
-        return Response(UserSerializer(courier, context={"request": request}).data)
+        staff_user = self.get_object()
+        staff_user.is_active = not staff_user.is_active
+        staff_user.save(update_fields=["is_active", "updated_at"])
+        return Response(UserSerializer(staff_user, context={"request": request}).data)
+
+
+@extend_schema(tags=["Admin - Couriers"])
+class AdminCourierViewSet(_BaseAdminStaffViewSet):
+    """Admin endpoints for managing couriers (Operators may read active courier lists)."""
+
+    create_serializer_class = AdminCourierCreateSerializer
+    update_serializer_class = AdminCourierUpdateSerializer
+    filterset_fields = ("is_active", "courier_profile__is_available")
+    search_fields = (
+        "username",
+        "full_name",
+        "phone_number",
+        "telegram_username",
+        "courier_profile__vehicle_number",
+    )
+    ordering_fields = ("date_joined", "full_name")
+
+    def get_permissions(self):
+        if self.request.method in SAFE_METHODS:
+            return [IsAdminOrOperator()]
+        return [IsAdminRole()]
+
+    def get_queryset(self):
+        return (
+            CustomUser.objects.filter(role=UserRole.COURIER)
+            .select_related("courier_profile")
+            .order_by("-date_joined")
+        )
+
+
+@extend_schema(tags=["Admin - Operators"])
+class AdminOperatorViewSet(_BaseAdminStaffViewSet):
+    """Admin-only endpoints for creating, editing, toggling, and deleting operators."""
+
+    permission_classes = (IsAdminRole,)
+    create_serializer_class = AdminOperatorCreateSerializer
+    update_serializer_class = AdminOperatorUpdateSerializer
+    filterset_fields = ("is_active", "assigned_region")
+    search_fields = (
+        "username",
+        "full_name",
+        "phone_number",
+        "telegram_username",
+        "assigned_region",
+    )
+    ordering_fields = ("date_joined", "full_name")
+
+    def get_queryset(self):
+        return CustomUser.objects.filter(role=UserRole.OPERATOR).order_by("-date_joined")
+
+
+@extend_schema(tags=["Authentication"], summary="Targetolog-only login with username/phone & password")
+class TargetologLoginView(TokenObtainPairView):
+    """JWT login endpoint strictly for TARGETOLOG accounts at /targetmanagement/."""
+
+    permission_classes = (AllowAny,)
+    throttle_scope = "auth"
+    serializer_class = CustomTokenObtainPairSerializer
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(
+            data=request.data,
+            context={"request": request, "preferred_role": UserRole.TARGETOLOG},
+        )
+        serializer.is_valid(raise_exception=True)
+        user = serializer.user
+
+        if user.role != UserRole.TARGETOLOG:
+            return Response(
+                {
+                    "detail": (
+                        "Ushbu sahifa faqat targetologlar kirishi uchun. "
+                        "Login va parolingizni tekshiring."
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return Response(serializer.validated_data, status=status.HTTP_200_OK)
+
+
+@extend_schema(tags=["Admin - Targetologs"])
+class AdminTargetologViewSet(_BaseAdminStaffViewSet):
+    """Admin-only endpoints for creating, editing, toggling, and deleting targetologs."""
+
+    permission_classes = (IsAdminRole,)
+    create_serializer_class = AdminTargetologCreateSerializer
+    update_serializer_class = AdminTargetologUpdateSerializer
+    filterset_fields = ("is_active",)
+    search_fields = ("username", "full_name", "phone_number", "assigned_campaigns")
+    ordering_fields = ("date_joined", "full_name")
+
+    def get_queryset(self):
+        return CustomUser.objects.filter(role=UserRole.TARGETOLOG).order_by("-date_joined")

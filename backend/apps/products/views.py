@@ -1,20 +1,22 @@
 """Catalog views for public storefront, bot browsing, and admin management."""
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Sum
 from django.db.models.functions import Coalesce
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, SAFE_METHODS
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.authentication.permissions import IsAdminRole
+from apps.authentication.permissions import IsAdminOrOperator, IsAdminRole
+from apps.orders.models import OrderItem
 
 from .filters import ProductFilter
 from .models import Brand, Category, Product, ProductImage
 from .serializers import (
+    AdminProductListSerializer,
     AdminProductWriteSerializer,
     BrandSerializer,
     CategorySerializer,
@@ -30,6 +32,13 @@ def _product_base_queryset():
         Product.objects.select_related("category", "brand")
         .prefetch_related("images")
         .annotate(effective_price_annotated=Coalesce("discount_price", "price"))
+    )
+
+
+def _admin_product_queryset():
+    return _product_base_queryset().annotate(
+        orders_count=Count("order_items__order", distinct=True),
+        ordered_quantity=Coalesce(Sum("order_items__quantity"), 0),
     )
 
 
@@ -184,7 +193,7 @@ class AdminBrandViewSet(viewsets.ModelViewSet):
 
 @extend_schema(tags=["Admin - Catalog"])
 class AdminProductViewSet(viewsets.ModelViewSet):
-    """Admin CRUD for products, stock, pricing, and image uploads."""
+    """Admin CRUD for products (Operators have read-only access for order support)."""
 
     permission_classes = (IsAdminRole,)
     parser_classes = (MultiPartParser, FormParser, JSONParser)
@@ -196,23 +205,30 @@ class AdminProductViewSet(viewsets.ModelViewSet):
         "effective_price_annotated",
         "stock_quantity",
         "sales_count",
+        "orders_count",
     )
+    ordering = ("-created_at",)
+
+    def get_permissions(self):
+        if self.request.method in SAFE_METHODS:
+            return [IsAdminOrOperator()]
+        return [IsAdminRole()]
 
     def get_queryset(self):
-        return _product_base_queryset()
+        return _admin_product_queryset()
 
     def get_serializer_class(self):
         if self.action in ("create", "update", "partial_update"):
             return AdminProductWriteSerializer
         if self.action == "retrieve":
             return ProductDetailSerializer
-        return ProductListSerializer
+        return AdminProductListSerializer
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         product = serializer.save()
-        product = _product_base_queryset().get(pk=product.pk)
+        product = _admin_product_queryset().get(pk=product.pk)
         return Response(
             ProductDetailSerializer(product, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
@@ -224,9 +240,81 @@ class AdminProductViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         product = serializer.save()
-        product = _product_base_queryset().get(pk=product.pk)
+        product = _admin_product_queryset().get(pk=product.pk)
         return Response(
             ProductDetailSerializer(product, context={"request": request}).data
+        )
+
+    @extend_schema(
+        summary="Get all customer orders placed for this product",
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    @action(detail=True, methods=["get"], url_path="orders")
+    def orders(self, request, pk=None):
+        product = self.get_object()
+        items = (
+            OrderItem.objects.filter(product=product)
+            .select_related("order__user", "order__courier")
+            .order_by("-order__created_at", "-created_at")
+        )
+
+        total_quantity = 0
+        seen_orders = set()
+        orders_data = []
+        for item in items:
+            order = item.order
+            seen_orders.add(order.id)
+            total_quantity += item.quantity
+            account_user = order.user
+            orders_data.append(
+                {
+                    "order_id": str(order.id),
+                    "order_number": order.order_number,
+                    "status": order.status,
+                    "payment_method": order.payment_method,
+                    "payment_status": order.payment_status,
+                    "quantity": item.quantity,
+                    "unit_price": f"{item.unit_price_snapshot:.2f}",
+                    "line_total": f"{item.total_price_snapshot:.2f}",
+                    "final_amount": f"{order.final_amount:.2f}",
+                    "customer_name": order.customer_name,
+                    "customer_phone": order.customer_phone,
+                    "customer_phone_secondary": order.customer_phone_secondary,
+                    "account_full_name": account_user.full_name if account_user else "",
+                    "account_phone": account_user.phone_number if account_user else "",
+                    "account_telegram_username": (
+                        account_user.telegram_username if account_user else ""
+                    ),
+                    "delivery_address": order.delivery_address,
+                    "delivery_landmark": order.delivery_landmark,
+                    "delivery_latitude": (
+                        str(order.delivery_latitude)
+                        if order.delivery_latitude is not None
+                        else None
+                    ),
+                    "delivery_longitude": (
+                        str(order.delivery_longitude)
+                        if order.delivery_longitude is not None
+                        else None
+                    ),
+                    "notes": order.notes,
+                    "courier_name": order.courier.full_name if order.courier else None,
+                    "courier_phone": order.courier.phone_number if order.courier else None,
+                    "created_at": order.created_at,
+                }
+            )
+
+        return Response(
+            {
+                "product": {
+                    "id": str(product.id),
+                    "name": product.name,
+                    "sku": product.sku,
+                },
+                "orders_count": len(seen_orders),
+                "total_quantity": total_quantity,
+                "orders": orders_data,
+            }
         )
 
     @extend_schema(

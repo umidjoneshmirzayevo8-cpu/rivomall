@@ -15,12 +15,21 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.authentication.models import CustomUser, UserRole
-from apps.authentication.permissions import IsAdminRole, IsBotService
+from apps.authentication.permissions import IsAdminOrOperator, IsAdminRole, IsBotService
 from apps.products.models import Product
 from apps.settings_app.models import StoreSetting
 
-from .models import Cart, CartItem, Order, OrderStatus, PaymentMethod, PaymentStatus
+from .models import (
+    Cart,
+    CartItem,
+    Order,
+    OrderItem,
+    OrderStatus,
+    PaymentMethod,
+    PaymentStatus,
+)
 from .qr_service import attach_qr_code_to_order, verify_qr_token_signature
+from .region_parser import parse_region_and_city
 from .serializers import (
     AdminAssignCourierSerializer,
     AdminOrderStatusChangeSerializer,
@@ -35,6 +44,7 @@ from .serializers import (
 from .services import (
     assign_courier_to_order,
     create_order_from_items,
+    mark_orders_receipt_printed,
     transition_order_status,
 )
 
@@ -51,9 +61,22 @@ def _get_or_create_cart(user: CustomUser) -> Cart:
 def _order_queryset():
     return (
         Order.objects.select_related("user", "courier", "courier__courier_profile")
-        .prefetch_related("items__product", "history__changed_by")
+        .prefetch_related("items__product__images", "history__changed_by")
         .order_by("-created_at")
     )
+
+
+def _scope_orders_for_user(qs, user: CustomUser):
+    """Restrict operators strictly to orders matching their assigned_region.
+
+    Admins/SuperAdmins always see all orders across every region.
+    """
+    if user and user.is_authenticated and user.is_operator and not user.is_admin_role:
+        region = (user.assigned_region or "").strip()
+        if not region:
+            return qs.none()
+        return qs.filter(delivery_region=region)
+    return qs
 
 
 class CartView(APIView):
@@ -219,11 +242,20 @@ class CheckoutView(APIView):
             customer_phone=data["customer_phone"],
             customer_phone_secondary=data["customer_phone_secondary"],
             delivery_address=data["delivery_address"],
+            delivery_region=data.get("delivery_region", ""),
+            delivery_city=data.get("delivery_city", ""),
             delivery_landmark=data.get("delivery_landmark", ""),
             delivery_latitude=data.get("delivery_latitude"),
             delivery_longitude=data.get("delivery_longitude"),
             notes=data.get("notes", ""),
             payment_method=data["payment_method"],
+            utm_source=data.get("utm_source", ""),
+            utm_medium=data.get("utm_medium", ""),
+            utm_campaign=data.get("utm_campaign", ""),
+            utm_content=data.get("utm_content", ""),
+            utm_term=data.get("utm_term", ""),
+            ad_visitor_id=data.get("ad_visitor_id", ""),
+            ad_first_visit_at=data.get("ad_first_visit_at"),
         )
         order = _order_queryset().get(pk=order.pk)
         return Response(
@@ -309,6 +341,11 @@ class VerifyOrderQRView(APIView):
             and user.is_authenticated
             and (
                 user.is_admin_role
+                or (
+                    user.is_operator
+                    and bool(user.assigned_region)
+                    and user.assigned_region == order.delivery_region
+                )
                 or order.courier_id == user.id
                 or order.user_id == user.id
             )
@@ -344,9 +381,9 @@ class VerifyOrderQRView(APIView):
 
 
 class AdminDashboardStatsView(APIView):
-    """Aggregated analytics for Admin Dashboard."""
+    """Aggregated analytics for Admin and Operator Dashboards."""
 
-    permission_classes = (IsAdminRole,)
+    permission_classes = (IsAdminOrOperator,)
 
     @extend_schema(
         tags=["Admin - Dashboard"],
@@ -354,7 +391,7 @@ class AdminDashboardStatsView(APIView):
         responses={200: OpenApiTypes.OBJECT},
     )
     def get(self, request):
-        orders_qs = Order.objects.all()
+        orders_qs = _scope_orders_for_user(Order.objects.all(), request.user)
         total_orders = orders_qs.count()
         pending_statuses = [
             OrderStatus.NEW,
@@ -406,7 +443,7 @@ class AdminDashboardStatsView(APIView):
             is_active=True, stock_quantity__lte=5
         ).count()
 
-        recent_orders = _order_queryset()[:5]
+        recent_orders = _scope_orders_for_user(_order_queryset(), request.user)[:5]
 
         return Response(
             {
@@ -551,15 +588,15 @@ class AdminMonthlyStatisticsView(APIView):
 
 @extend_schema(tags=["Admin - Orders"])
 class AdminOrderViewSet(viewsets.ReadOnlyModelViewSet):
-    """Admin endpoints for viewing orders, changing statuses, assigning couriers, and QR management."""
+    """Admin and Operator endpoints for viewing orders, changing statuses, assigning couriers, and QR management."""
 
-    permission_classes = (IsAdminRole,)
+    permission_classes = (IsAdminOrOperator,)
     filterset_fields = ("status", "payment_method", "payment_status", "courier")
     search_fields = ("order_number", "customer_name", "customer_phone", "delivery_address")
     ordering_fields = ("created_at", "final_amount", "status")
 
     def get_queryset(self):
-        qs = _order_queryset()
+        qs = _scope_orders_for_user(_order_queryset(), self.request.user)
         customer_id = self.request.query_params.get("customer_id")
         if customer_id:
             qs = qs.filter(user_id=customer_id)
@@ -642,6 +679,245 @@ class AdminOrderViewSet(viewsets.ReadOnlyModelViewSet):
         order = _order_queryset().get(pk=order.pk)
         return Response(
             OrderDetailSerializer(order, context={"request": request}).data
+        )
+
+
+def _product_group_key(item: OrderItem) -> str:
+    if item.product_id:
+        return str(item.product_id)
+    sku = (item.product_sku_snapshot or item.product_name_snapshot or "").strip()
+    return f"sku:{sku}"
+
+
+def _resolved_region_city(order: Order) -> tuple[str, str]:
+    if order.delivery_region and order.delivery_city:
+        return order.delivery_region, order.delivery_city
+    parsed_region, parsed_city = parse_region_and_city(order.delivery_address)
+    return (
+        order.delivery_region or parsed_region,
+        order.delivery_city or parsed_city,
+    )
+
+
+class AdminOrderBatchReceiptsView(APIView):
+    """Aggregate orders by product and region/city for batch receipt printing."""
+
+    permission_classes = (IsAdminOrOperator,)
+
+    @extend_schema(
+        tags=["Admin - Orders"],
+        summary="Get product & region grouped order summaries and printable receipts",
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        status_param = (request.query_params.get("status") or "ALL").strip()
+        product_key_filter = (request.query_params.get("product_key") or "").strip()
+        region_filter = (request.query_params.get("region") or "").strip()
+        city_filter = (request.query_params.get("city") or "").strip()
+        search_param = (request.query_params.get("search") or "").strip()
+        date_from = (request.query_params.get("date_from") or "").strip()
+        date_to = (request.query_params.get("date_to") or "").strip()
+        try:
+            limit = max(1, min(int(request.query_params.get("limit", "500")), 5000))
+        except ValueError:
+            limit = 500
+
+        orders_qs = _scope_orders_for_user(
+            _order_queryset().order_by("-created_at"), request.user
+        )
+
+        if status_param.upper() == "ACTIVE":
+            orders_qs = orders_qs.exclude(
+                status__in=[OrderStatus.CANCELLED, OrderStatus.RETURNED]
+            )
+        elif status_param and status_param.upper() != "ALL":
+            requested_statuses = [
+                s.strip().upper()
+                for s in status_param.split(",")
+                if s.strip().upper() in OrderStatus.values
+            ]
+            if requested_statuses:
+                orders_qs = orders_qs.filter(status__in=requested_statuses)
+
+        if date_from:
+            orders_qs = orders_qs.filter(created_at__date__gte=date_from)
+        if date_to:
+            orders_qs = orders_qs.filter(created_at__date__lte=date_to)
+
+        if search_param:
+            orders_qs = orders_qs.filter(
+                Q(order_number__icontains=search_param)
+                | Q(customer_name__icontains=search_param)
+                | Q(customer_phone__icontains=search_param)
+                | Q(delivery_address__icontains=search_param)
+                | Q(delivery_region__icontains=search_param)
+                | Q(delivery_city__icontains=search_param)
+                | Q(items__product_name_snapshot__icontains=search_param)
+                | Q(items__product_sku_snapshot__icontains=search_param)
+            ).distinct()
+
+        orders_list = list(orders_qs)
+
+        products_map: dict[str, dict] = {}
+        regions_map: dict[str, dict] = {}
+        all_regions_matched_orders: list[tuple[Order, list[OrderItem], str, str]] = []
+        filtered_orders: list[tuple[Order, list[OrderItem], str, str]] = []
+
+        for order in orders_list:
+            reg, cit = _resolved_region_city(order)
+            order_items = list(order.items.all())
+            if not order_items:
+                continue
+
+            matches_region = not region_filter or reg == region_filter
+            matches_city = not city_filter or cit == city_filter
+            matches_location = matches_region and matches_city
+
+            matching_product_items = [
+                it
+                for it in order_items
+                if not product_key_filter or _product_group_key(it) == product_key_filter
+            ]
+
+            # 1) Product summary table respects location filter so admins see what to pack per region
+            if matches_location:
+                seen_keys_in_order: set[str] = set()
+                for it in order_items:
+                    pkey = _product_group_key(it)
+                    entry = products_map.get(pkey)
+                    if entry is None:
+                        entry = {
+                            "product_key": pkey,
+                            "product_id": str(it.product_id) if it.product_id else None,
+                            "product_name": it.product_name_snapshot,
+                            "product_sku": it.product_sku_snapshot,
+                            "unit_price": it.unit_price_snapshot,
+                            "orders_count": 0,
+                            "total_quantity": 0,
+                            "total_amount": Decimal("0.00"),
+                            "_regions": set(),
+                        }
+                        products_map[pkey] = entry
+                    if pkey not in seen_keys_in_order:
+                        entry["orders_count"] += 1
+                        seen_keys_in_order.add(pkey)
+                    entry["total_quantity"] += it.quantity
+                    entry["total_amount"] += it.total_price_snapshot
+                    entry["_regions"].add(reg)
+
+            # 2) Region & city counts respect selected product (or all products if none selected)
+            if matching_product_items:
+                all_regions_matched_orders.append((order, matching_product_items, reg, cit))
+
+                reg_entry = regions_map.get(reg)
+                if reg_entry is None:
+                    reg_entry = {
+                        "region": reg,
+                        "orders_count": 0,
+                        "total_quantity": 0,
+                        "total_amount": Decimal("0.00"),
+                        "_cities": {},
+                    }
+                    regions_map[reg] = reg_entry
+
+                order_qty = sum(it.quantity for it in matching_product_items)
+                order_amt = (
+                    sum((it.total_price_snapshot for it in matching_product_items), Decimal("0.00"))
+                    if product_key_filter
+                    else order.final_amount
+                )
+
+                reg_entry["orders_count"] += 1
+                reg_entry["total_quantity"] += order_qty
+                reg_entry["total_amount"] += order_amt
+
+                city_entry = reg_entry["_cities"].get(cit)
+                if city_entry is None:
+                    city_entry = {
+                        "city": cit,
+                        "orders_count": 0,
+                        "total_quantity": 0,
+                        "total_amount": Decimal("0.00"),
+                    }
+                    reg_entry["_cities"][cit] = city_entry
+                city_entry["orders_count"] += 1
+                city_entry["total_quantity"] += order_qty
+                city_entry["total_amount"] += order_amt
+
+                if matches_location:
+                    filtered_orders.append((order, matching_product_items, reg, cit))
+
+        products_out = []
+        for entry in sorted(
+            products_map.values(),
+            key=lambda x: (x["orders_count"], x["total_quantity"]),
+            reverse=True,
+        ):
+            regions_set = entry.pop("_regions")
+            entry["regions_count"] = len(regions_set)
+            entry["unit_price"] = f"{entry['unit_price']:.2f}"
+            entry["total_amount"] = f"{entry['total_amount']:.2f}"
+            products_out.append(entry)
+
+        regions_out = []
+        for reg_entry in sorted(
+            regions_map.values(),
+            key=lambda x: (x["orders_count"], x["total_quantity"]),
+            reverse=True,
+        ):
+            cities_dict = reg_entry.pop("_cities")
+            cities_out = []
+            for c_entry in sorted(
+                cities_dict.values(),
+                key=lambda x: (x["orders_count"], x["total_quantity"]),
+                reverse=True,
+            ):
+                c_entry["total_amount"] = f"{c_entry['total_amount']:.2f}"
+                cities_out.append(c_entry)
+            reg_entry["total_amount"] = f"{reg_entry['total_amount']:.2f}"
+            reg_entry["cities"] = cities_out
+            regions_out.append(reg_entry)
+
+        sliced_orders = filtered_orders[:limit]
+        serialized_orders = []
+        for order, matched_items, reg, cit in sliced_orders:
+            data = OrderDetailSerializer(order, context={"request": request}).data
+            data["delivery_region"] = reg
+            data["delivery_city"] = cit
+            data["matched_quantity"] = sum(it.quantity for it in matched_items)
+            data["matched_total_amount"] = (
+                f"{sum((it.total_price_snapshot for it in matched_items), Decimal('0.00')):.2f}"
+            )
+            serialized_orders.append(data)
+
+        selected_total_amount = sum(
+            (
+                sum((it.total_price_snapshot for it in matched_items), Decimal("0.00"))
+                if product_key_filter
+                else order.final_amount
+            )
+            for order, matched_items, _reg, _cit in filtered_orders
+        )
+        selected_total_quantity = sum(
+            sum(it.quantity for it in matched_items)
+            for _order, matched_items, _reg, _cit in filtered_orders
+        )
+
+        return Response(
+            {
+                "summary": {
+                    "all_regions_orders_count": len(all_regions_matched_orders),
+                    "filtered_orders_count": len(filtered_orders),
+                    "returned_orders_count": len(serialized_orders),
+                    "total_quantity": selected_total_quantity,
+                    "total_amount": f"{selected_total_amount:.2f}",
+                    "products_count": len(products_out),
+                    "regions_count": len(regions_out),
+                },
+                "products": products_out,
+                "regions": regions_out,
+                "orders": serialized_orders,
+            }
         )
 
 
@@ -768,6 +1044,49 @@ class BotAdminCancelOrderView(APIView):
             {
                 "order_number": updated.order_number,
                 "status": updated.status,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class _MarkOrdersPrintedSerializer(serializers.Serializer):
+    order_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        allow_empty=False,
+        max_length=5000,
+    )
+
+
+class AdminMarkOrdersPrintedView(APIView):
+    """Automatically transition printed orders from NEW/CONFIRMED to PREPARING."""
+
+    permission_classes = (IsAdminOrOperator,)
+
+    @extend_schema(
+        tags=["Admin - Orders"],
+        summary="Mark receipts as printed and auto-transition NEW/CONFIRMED orders to PREPARING",
+        request=_MarkOrdersPrintedSerializer,
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def post(self, request):
+        serializer = _MarkOrdersPrintedSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        requested_ids = serializer.validated_data["order_ids"]
+        allowed_ids = list(
+            _scope_orders_for_user(
+                Order.objects.filter(id__in=requested_ids), request.user
+            ).values_list("id", flat=True)
+        )
+        updated = mark_orders_receipt_printed(
+            order_ids=allowed_ids,
+            actor=request.user,
+        )
+        changed_count = sum(1 for item in updated if item["status_changed"])
+        return Response(
+            {
+                "updated_count": len(updated),
+                "changed_count": changed_count,
+                "orders": updated,
             },
             status=status.HTTP_200_OK,
         )

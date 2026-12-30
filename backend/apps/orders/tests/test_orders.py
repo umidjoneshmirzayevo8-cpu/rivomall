@@ -12,6 +12,7 @@ from rest_framework.test import APITestCase
 from apps.authentication.models import CustomUser, UserRole
 from apps.notifications.models import Notification
 from apps.orders.models import Order, OrderStatus, PaymentMethod, PaymentStatus
+from apps.orders.region_parser import parse_region_and_city
 from apps.products.models import Category, Product
 from apps.settings_app.models import StoreSetting
 
@@ -95,8 +96,8 @@ class OrdersCourierAndQRTests(APITestCase):
             )
             self.assertEqual(add_resp.status_code, status.HTTP_200_OK)
             self.assertEqual(add_resp.data["total_items"], 2)
-            # Subtotal 22M >= 500k threshold -> free delivery!
-            self.assertEqual(Decimal(add_resp.data["estimated_delivery_fee"]), Decimal("0.00"))
+            # Free delivery threshold removed -> default delivery fee (25,000) applies
+            self.assertEqual(Decimal(add_resp.data["estimated_delivery_fee"]), Decimal("25000.00"))
 
             # 2. Checkout with CARD payment selection (no online gateway needed)
             with self.captureOnCommitCallbacks(execute=True):
@@ -106,6 +107,7 @@ class OrdersCourierAndQRTests(APITestCase):
                         "customer_name": "Ali Valiyev",
                         "customer_phone": "901110002",
                         "customer_phone_secondary": "911110002",
+                        "delivery_region": "Toshkent shahri",
                         "delivery_address": "Toshkent, Chilonzor 9-kvartal",
                         "delivery_latitude": "41.299500",
                         "delivery_longitude": "69.240100",
@@ -118,7 +120,7 @@ class OrdersCourierAndQRTests(APITestCase):
             qr_token = checkout_resp.data["qr_code_token"]
             self.assertEqual(checkout_resp.data["payment_method"], PaymentMethod.CARD)
             self.assertEqual(checkout_resp.data["payment_status"], PaymentStatus.PENDING)
-            self.assertEqual(Decimal(checkout_resp.data["final_amount"]), Decimal("22000000.00"))
+            self.assertEqual(Decimal(checkout_resp.data["final_amount"]), Decimal("22025000.00"))
             self.assertTrue(checkout_resp.data["qr_code_image"])
 
             # Product stock decremented atomically
@@ -214,7 +216,7 @@ class OrdersCourierAndQRTests(APITestCase):
             self.client.force_authenticate(user=self.admin)
             stats_resp = self.client.get(reverse("admin-stats"))
             self.assertEqual(stats_resp.status_code, status.HTTP_200_OK)
-            self.assertEqual(Decimal(stats_resp.data["total_revenue"]), Decimal("22000000.00"))
+            self.assertEqual(Decimal(stats_resp.data["total_revenue"]), Decimal("22025000.00"))
             self.assertEqual(stats_resp.data["completed_orders"], 1)
             self.assertTrue(Notification.objects.exists())
             self.assertTrue(mock_tg.called)
@@ -229,6 +231,7 @@ class OrdersCourierAndQRTests(APITestCase):
                     "customer_name": "Mijoz Ali",
                     "customer_phone": "+998901110002",
                     "customer_phone_secondary": "+998911110002",
+                    "delivery_region": "Samarqand viloyati",
                     "delivery_address": "Samarqand, Rudakiy 10",
                     "delivery_latitude": "39.654200",
                     "delivery_longitude": "66.959700",
@@ -264,6 +267,7 @@ class OrdersCourierAndQRTests(APITestCase):
                     "customer_name": "Mijoz 1",
                     "customer_phone": "+998901110002",
                     "customer_phone_secondary": "+998911110002",
+                    "delivery_region": "Toshkent shahri",
                     "delivery_address": "Toshkent",
                     "payment_method": PaymentMethod.CASH,
                     "items": [{"product_id": str(self.cheap_item.id), "quantity": 2}],
@@ -278,6 +282,7 @@ class OrdersCourierAndQRTests(APITestCase):
                     "customer_name": "Mijoz 2",
                     "customer_phone": "+998901110002",
                     "customer_phone_secondary": "+998911110002",
+                    "delivery_region": "Toshkent shahri",
                     "delivery_address": "Toshkent",
                     "payment_method": PaymentMethod.CASH,
                     "items": [{"product_id": str(self.cheap_item.id), "quantity": 3}],
@@ -409,6 +414,7 @@ class OrdersCourierAndQRTests(APITestCase):
                         "customer_name": "Mijoz Bot 1",
                         "customer_phone": "+998901110002",
                         "customer_phone_secondary": "+998911110002",
+                        "delivery_region": "Toshkent shahri",
                         "delivery_address": "Toshkent",
                         "payment_method": PaymentMethod.CASH,
                         "items": [{"product_id": str(self.cheap_item.id), "quantity": 1}],
@@ -421,6 +427,7 @@ class OrdersCourierAndQRTests(APITestCase):
                         "customer_name": "Mijoz Bot 2",
                         "customer_phone": "+998901110002",
                         "customer_phone_secondary": "+998911110002",
+                        "delivery_region": "Toshkent shahri",
                         "delivery_address": "Toshkent",
                         "payment_method": PaymentMethod.CASH,
                         "items": [{"product_id": str(self.cheap_item.id), "quantity": 2}],
@@ -494,3 +501,128 @@ class OrdersCourierAndQRTests(APITestCase):
                     event_type="ORDER_CANCELLED",
                 ).exists()
             )
+
+    def test_region_parser_and_batch_receipts_grouping(self):
+        # 1) Unit checks for automatic region & city detection (Latin, Cyrillic, English)
+        self.assertEqual(
+            parse_region_and_city("Toshkent shahri, Sergeli tumani, Markaz"),
+            ("Toshkent shahri", "Sergeli tumani"),
+        )
+        self.assertEqual(
+            parse_region_and_city("Сурхондарё вилояти, Денов шаҳар"),
+            ("Surxondaryo viloyati", "Denov"),
+        )
+        self.assertEqual(
+            parse_region_and_city("Toshkent viloyati, Chirchiq shahri"),
+            ("Toshkent viloyati", "Chirchiq"),
+        )
+        self.assertEqual(
+            parse_region_and_city("Chilonzor 9-kvartal"),
+            ("Toshkent shahri", "Chilonzor tumani"),
+        )
+
+        # 2) Create orders across regions & products
+        self.client.force_authenticate(user=self.customer)
+        with patch("apps.notifications.services.send_telegram_message", return_value=(True, "")):
+            r1 = self.client.post(
+                reverse("order-checkout"),
+                {
+                    "customer_name": "Temur Sergeli",
+                    "customer_phone": "+998509998394",
+                    "customer_phone_secondary": "+998901110002",
+                    "delivery_region": "Toshkent shahri",
+                    "delivery_address": "Toshkent shahri, Sergeli tumani, Markaz",
+                    "notes": "Oladi",
+                    "payment_method": PaymentMethod.CASH,
+                    "items": [{"product_id": str(self.cheap_item.id), "quantity": 1}],
+                },
+                format="json",
+            )
+            r2 = self.client.post(
+                reverse("order-checkout"),
+                {
+                    "customer_name": "Ali Chilonzor",
+                    "customer_phone": "+998901110099",
+                    "customer_phone_secondary": "+998901110002",
+                    "delivery_region": "Toshkent shahri",
+                    "delivery_address": "Toshkent shahri, Chilonzor 5",
+                    "payment_method": PaymentMethod.CASH,
+                    "items": [{"product_id": str(self.cheap_item.id), "quantity": 2}],
+                },
+                format="json",
+            )
+            r3 = self.client.post(
+                reverse("order-checkout"),
+                {
+                    "customer_name": "Bekzod Surxon",
+                    "customer_phone": "+998937778899",
+                    "customer_phone_secondary": "+998901110002",
+                    "delivery_region": "Surxondaryo viloyati",
+                    "delivery_address": "Surxondaryo viloyati, Denov tumani",
+                    "payment_method": PaymentMethod.CARD,
+                    "items": [{"product_id": str(self.product.id), "quantity": 1}],
+                },
+                format="json",
+            )
+        self.assertEqual(r1.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r3.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r1.data["delivery_region"], "Toshkent shahri")
+        self.assertEqual(r1.data["delivery_city"], "Sergeli tumani")
+
+        batch_url = reverse("admin-batch-receipts")
+
+        # Customer forbidden
+        self.assertEqual(self.client.get(batch_url).status_code, status.HTTP_403_FORBIDDEN)
+
+        # Operator assigned to Toshkent shahri sees only Toshkent orders
+        operator = CustomUser.objects.create_user(
+            phone_number="+998901110055",
+            password="OperatorPassword123!",
+            full_name="Operator 1",
+            role=UserRole.OPERATOR,
+            assigned_region="Toshkent shahri",
+        )
+        self.client.force_authenticate(user=operator)
+        op_resp = self.client.get(batch_url)
+        self.assertEqual(op_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(op_resp.data["summary"]["filtered_orders_count"], 2)
+
+        # Admin sees ALL orders across all regions
+        self.client.force_authenticate(user=self.admin)
+        all_resp = self.client.get(batch_url)
+        self.assertEqual(all_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(all_resp.data["summary"]["all_regions_orders_count"], 3)
+        self.assertEqual(all_resp.data["summary"]["filtered_orders_count"], 3)
+
+        # Region summary checks
+        regions_by_name = {r["region"]: r for r in all_resp.data["regions"]}
+        self.assertEqual(regions_by_name["Toshkent shahri"]["orders_count"], 2)
+        self.assertEqual(regions_by_name["Surxondaryo viloyati"]["orders_count"], 1)
+
+        # Products summary checks
+        products_by_name = {p["product_name"]: p for p in all_resp.data["products"]}
+        self.assertEqual(products_by_name["USB-C Kabel"]["orders_count"], 2)
+        self.assertEqual(products_by_name["USB-C Kabel"]["total_quantity"], 3)
+        self.assertEqual(Decimal(products_by_name["USB-C Kabel"]["unit_price"]), Decimal("100000.00"))
+        self.assertEqual(Decimal(products_by_name["USB-C Kabel"]["total_amount"]), Decimal("300000.00"))
+
+        # Filter by region -> returns only Toshkent orders, preserving all_regions_orders_count
+        tosh_resp = self.client.get(batch_url, {"region": "Toshkent shahri"})
+        self.assertEqual(tosh_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(tosh_resp.data["summary"]["filtered_orders_count"], 2)
+        self.assertEqual(tosh_resp.data["summary"]["all_regions_orders_count"], 3)
+
+        # Filter by region + city -> returns only Sergeli order
+        sergeli_resp = self.client.get(
+            batch_url, {"region": "Toshkent shahri", "city": "Sergeli tumani"}
+        )
+        self.assertEqual(sergeli_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(sergeli_resp.data["summary"]["filtered_orders_count"], 1)
+        self.assertEqual(sergeli_resp.data["orders"][0]["customer_name"], "Temur Sergeli")
+
+        # Filter by product_key -> returns only MacBook Air M3 order in Surxondaryo
+        prod_resp = self.client.get(batch_url, {"product_key": str(self.product.id)})
+        self.assertEqual(prod_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(prod_resp.data["summary"]["filtered_orders_count"], 1)
+        self.assertEqual(prod_resp.data["orders"][0]["delivery_region"], "Surxondaryo viloyati")

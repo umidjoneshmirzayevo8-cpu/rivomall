@@ -6,6 +6,10 @@ RUN npm ci || npm install
 COPY frontend/ ./
 ARG NEXT_PUBLIC_API_URL=
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_SITE_URL=
+ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
+ARG NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION=
+ENV NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION=$NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION
 RUN npm run build
 
 # Stage 2: Django backend + Gunicorn serving API and static Next.js frontend
@@ -30,7 +34,7 @@ COPY --from=frontend-builder /app/frontend/out /app/frontend/out
 
 RUN sed -i 's/\r$//' /app/backend/start.sh \
     && chmod +x /app/backend/start.sh \
-    && DJANGO_SECRET_KEY=build-only-placeholder-collectstatic-key python manage.py collectstatic --noinput --settings=config.settings.production
+    && DJANGO_BUILD_PHASE=1 DJANGO_SECRET_KEY=build-only-placeholder-collectstatic-key-at-least-32-chars python manage.py collectstatic --noinput --settings=config.settings.production
 
 EXPOSE 8000
 

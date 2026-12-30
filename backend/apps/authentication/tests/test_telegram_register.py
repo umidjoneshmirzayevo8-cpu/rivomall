@@ -115,3 +115,76 @@ class TelegramRegisterAPITests(APITestCase):
             )
         self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(resp.data["bot_username"], "rivomal_bot")
+
+    def test_staff_telegram_can_also_register_customer_and_error_is_clean(self):
+        # 1) Create a COURIER with telegram_id=777111222
+        CustomUser.objects.create_user(
+            phone_number="+998901239900",
+            username="kuryer_shared_tg",
+            full_name="Shared TG Courier",
+            role=UserRole.COURIER,
+            telegram_id=777111222,
+            telegram_username="shared_tg_user",
+            password="CourierPassword123!",
+        )
+        TelegramContact.objects.create(
+            telegram_id=777111222,
+            telegram_username="shared_tg_user",
+            full_name="Shared TG",
+        )
+
+        # 2) Storefront registration with the same Telegram account MUST succeed
+        with patch(
+            "apps.authentication.telegram_register.send_telegram_message",
+            return_value=(True, ""),
+        ):
+            send_resp = self.client.post(
+                self.send_url,
+                {"telegram_username": "@shared_tg_user"},
+                format="json",
+            )
+        self.assertEqual(send_resp.status_code, status.HTTP_200_OK)
+        challenge_id = send_resp.data["challenge_id"]
+        code = cache.get(f"reg_otp:{challenge_id}")["code"]
+
+        verify_resp = self.client.post(
+            self.verify_url,
+            {"challenge_id": challenge_id, "code": code},
+            format="json",
+        )
+        self.assertEqual(verify_resp.status_code, status.HTTP_200_OK)
+
+        complete_resp = self.client.post(
+            self.complete_url,
+            {
+                "verification_token": verify_resp.data["verification_token"],
+                "full_name": "Shared TG Customer",
+                "password": "CustomerPassword123!",
+                "password_confirm": "CustomerPassword123!",
+            },
+            format="json",
+        )
+        self.assertEqual(complete_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(complete_resp.data["user"]["role"], UserRole.CUSTOMER)
+        self.assertEqual(
+            CustomUser.objects.filter(telegram_id=777111222).count(), 2
+        )
+
+        # 3) Storefront login with wrong password returns plain message (no ErrorDetail repr)
+        bad_login = self.client.post(
+            reverse("auth-login"),
+            {"phone_number": "@shared_tg_user", "password": "WrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(bad_login.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(bad_login.data["error"]["message"], "Login yoki parol noto‘g‘ri.")
+        self.assertNotIn("ErrorDetail", bad_login.data["error"]["message"])
+
+        # 4) Storefront login with correct password logs into the CUSTOMER account
+        ok_login = self.client.post(
+            reverse("auth-login"),
+            {"phone_number": "@shared_tg_user", "password": "CustomerPassword123!"},
+            format="json",
+        )
+        self.assertEqual(ok_login.status_code, status.HTTP_200_OK)
+        self.assertEqual(ok_login.data["user"]["role"], UserRole.CUSTOMER)

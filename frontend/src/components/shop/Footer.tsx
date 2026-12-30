@@ -82,8 +82,13 @@ export function Footer() {
                 </Link>
               </li>
               <li>
-                <Link href="/delivermanagement" className="hover:text-orange-600">
+                <Link href="/kuryermanagement" className="hover:text-orange-600">
                   Kuryerlar bo‘limi
+                </Link>
+              </li>
+              <li>
+                <Link href="/operatormanagement" className="hover:text-orange-600">
+                  Operatorlar bo‘limi
                 </Link>
               </li>
               <li>

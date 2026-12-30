@@ -18,6 +18,7 @@ from .models import (
     Cart,
     Order,
     OrderItem,
+    OrderItemStatus,
     OrderStatus,
     OrderStatusHistory,
     PaymentMethod,
@@ -41,12 +42,21 @@ def create_order_from_items(
     customer_phone: str,
     delivery_address: str,
     customer_phone_secondary: str = "",
+    delivery_region: str = "",
+    delivery_city: str = "",
     delivery_landmark: str = "",
     delivery_latitude: Decimal | None = None,
     delivery_longitude: Decimal | None = None,
     notes: str = "",
     payment_method: str = PaymentMethod.CASH,
     clear_cart: bool = True,
+    utm_source: str = "",
+    utm_medium: str = "",
+    utm_campaign: str = "",
+    utm_content: str = "",
+    utm_term: str = "",
+    ad_visitor_id: str = "",
+    ad_first_visit_at=None,
 ) -> Order:
     """Create an Order atomically with stock locking, price snapshots, and QR code."""
     store_setting = StoreSetting.get_solo()
@@ -103,7 +113,7 @@ def create_order_from_items(
         subtotal += line_total
         order_items_to_create.append((product, qty, unit_price, line_total))
 
-    delivery_fee = store_setting.calculate_delivery_fee(subtotal)
+    delivery_fee = store_setting.calculate_delivery_fee(subtotal, region=delivery_region)
     final_amount = subtotal + delivery_fee
 
     order = Order.objects.create(
@@ -119,10 +129,19 @@ def create_order_from_items(
         customer_phone=customer_phone,
         customer_phone_secondary=customer_phone_secondary,
         delivery_address=delivery_address,
+        delivery_region=delivery_region,
+        delivery_city=delivery_city,
         delivery_landmark=delivery_landmark,
         delivery_latitude=delivery_latitude,
         delivery_longitude=delivery_longitude,
         notes=notes,
+        utm_source=(utm_source or "").strip().lower()[:100],
+        utm_medium=(utm_medium or "").strip().lower()[:100],
+        utm_campaign=(utm_campaign or "").strip().lower()[:150],
+        utm_content=(utm_content or "").strip()[:150],
+        utm_term=(utm_term or "").strip()[:150],
+        ad_visitor_id=(ad_visitor_id or "").strip()[:64],
+        ad_first_visit_at=ad_first_visit_at,
     )
 
     for product, qty, unit_price, line_total in order_items_to_create:
@@ -183,25 +202,54 @@ def transition_order_status(
     if new_status not in OrderStatus.values:
         raise ValidationError("Noto‘g‘ri buyurtma holati.")
 
+    now = timezone.now()
     if new_status in (OrderStatus.CANCELLED, OrderStatus.RETURNED):
-        for item in order.items.select_related("product").all():
-            if item.product_id:
+        for item in order.items.select_for_update().all():
+            remaining = max(0, item.quantity - item.returned_quantity)
+            if item.product_id and remaining > 0:
                 product = Product.objects.select_for_update().get(pk=item.product_id)
-                product.stock_quantity += item.quantity
-                product.sales_count = max(0, product.sales_count - item.quantity)
+                product.stock_quantity += remaining
+                product.sales_count = max(0, product.sales_count - remaining)
                 product.save(
                     update_fields=["stock_quantity", "sales_count", "updated_at"]
                 )
+            if new_status == OrderStatus.RETURNED:
+                item.returned_quantity = item.quantity
+                item.sold_quantity = 0
+                item.item_status = OrderItemStatus.RETURNED
+                item.returned_at = now
+                item.save(
+                    update_fields=[
+                        "returned_quantity",
+                        "sold_quantity",
+                        "item_status",
+                        "returned_at",
+                        "updated_at",
+                    ]
+                )
+            else:
+                item.item_status = OrderItemStatus.CANCELLED
+                item.sold_quantity = 0
+                item.save(update_fields=["item_status", "sold_quantity", "updated_at"])
         if new_status == OrderStatus.CANCELLED:
-            order.cancelled_at = timezone.now()
+            order.cancelled_at = now
         else:
-            order.returned_at = timezone.now()
+            order.returned_at = now
             if order.qr_code_image:
                 order.qr_code_image.delete(save=False)
                 order.qr_code_image = None
             order.qr_code_token = None
     elif new_status == OrderStatus.DELIVERED:
-        order.delivered_at = timezone.now()
+        order.delivered_at = now
+        for item in order.items.select_for_update().all():
+            remaining = max(0, item.quantity - item.returned_quantity)
+            if remaining > 0:
+                item.sold_quantity = remaining
+                item.item_status = OrderItemStatus.SOLD
+                item.sold_at = now
+                item.save(
+                    update_fields=["sold_quantity", "item_status", "sold_at", "updated_at"]
+                )
         if mark_paid:
             order.payment_status = PaymentStatus.PAID
         # Erase uniqueness verification ID / QR code once order is delivered
@@ -209,6 +257,18 @@ def transition_order_status(
             order.qr_code_image.delete(save=False)
             order.qr_code_image = None
         order.qr_code_token = None
+    elif new_status == OrderStatus.ON_THE_WAY:
+        order.dispatched_at = now
+        for item in order.items.select_for_update().all():
+            if item.item_status in (OrderItemStatus.NEW, OrderItemStatus.PREPARING):
+                item.item_status = OrderItemStatus.DELIVERING
+                item.dispatched_at = now
+                item.save(update_fields=["item_status", "dispatched_at", "updated_at"])
+    elif new_status == OrderStatus.PREPARING:
+        for item in order.items.select_for_update().all():
+            if item.item_status == OrderItemStatus.NEW:
+                item.item_status = OrderItemStatus.PREPARING
+                item.save(update_fields=["item_status", "updated_at"])
 
     order.status = new_status
     order.save()
@@ -274,3 +334,58 @@ def assign_courier_to_order(
 
     transaction.on_commit(_send_alerts)
     return order
+
+
+@transaction.atomic
+def mark_orders_receipt_printed(
+    *,
+    order_ids: list,
+    actor: CustomUser,
+) -> list[dict]:
+    """Automatically move NEW/CONFIRMED orders to PREPARING once their receipts are printed."""
+    now = timezone.now()
+    orders = list(
+        Order.objects.select_for_update()
+        .filter(id__in=order_ids)
+        .order_by("created_at")
+    )
+    updated_items: list[dict] = []
+
+    for order in orders:
+        old_status = order.status
+        order.receipt_printed_at = now
+        status_changed = False
+
+        if order.status in (OrderStatus.NEW, OrderStatus.CONFIRMED):
+            order.status = OrderStatus.PREPARING
+            status_changed = True
+            for item in order.items.select_for_update().all():
+                if item.item_status == OrderItemStatus.NEW:
+                    item.item_status = OrderItemStatus.PREPARING
+                    item.save(update_fields=["item_status", "updated_at"])
+
+            OrderStatusHistory.objects.create(
+                order=order,
+                old_status=old_status,
+                new_status=OrderStatus.PREPARING,
+                changed_by=actor,
+                comment="Chek chop etildi — avtomatik 'Tayyorlanmoqda' holatiga o‘tkazildi",
+            )
+            transaction.on_commit(
+                lambda o=order, old=old_status: notify_customer_order_status(
+                    o, old, OrderStatus.PREPARING
+                )
+            )
+
+        order.save(update_fields=["status", "receipt_printed_at", "updated_at"])
+        updated_items.append(
+            {
+                "id": str(order.id),
+                "order_number": order.order_number,
+                "status": order.status,
+                "status_changed": status_changed,
+                "receipt_printed_at": now.isoformat(),
+            }
+        )
+
+    return updated_items

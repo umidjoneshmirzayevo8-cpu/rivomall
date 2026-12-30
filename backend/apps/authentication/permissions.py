@@ -35,6 +35,51 @@ class IsCourierRole(BasePermission):
         )
 
 
+class IsOperatorRole(BasePermission):
+    """Allow access only to active Operator users."""
+
+    message = "Faqat operatorlar uchun ruxsat etilgan."
+
+    def has_permission(self, request, view) -> bool:
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and user.is_active
+            and user.is_operator
+        )
+
+
+class IsTargetologRole(BasePermission):
+    """Allow access only to active Targetolog users."""
+
+    message = "Faqat targetologlar uchun ruxsat etilgan."
+
+    def has_permission(self, request, view) -> bool:
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and user.is_active
+            and user.is_targetolog
+        )
+
+
+class IsAdminOrOperator(BasePermission):
+    """Allow access to active Admin or Operator users."""
+
+    message = "Faqat administrator yoki operatorlar uchun ruxsat etilgan."
+
+    def has_permission(self, request, view) -> bool:
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and user.is_active
+            and (user.is_admin_role or user.is_operator)
+        )
+
+
 class IsCustomerRole(BasePermission):
     """Allow access only to active Customer users."""
 

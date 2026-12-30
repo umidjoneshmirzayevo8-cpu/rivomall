@@ -1,4 +1,4 @@
-"""Courier dashboard views enforcing strict assignment ownership."""
+"""Courier dashboard views enforcing strict assignment ownership, finance, and scan engine."""
 import uuid
 
 from django.utils import timezone
@@ -6,23 +6,37 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.authentication.permissions import IsCourierRole
+from apps.authentication.models import CustomUser, UserRole
+from apps.authentication.permissions import IsAdminOrOperator, IsCourierRole
 from apps.orders.models import Order, OrderStatus
 from apps.orders.qr_service import verify_qr_token_signature
 from apps.orders.serializers import OrderDetailSerializer
 from apps.orders.services import transition_order_status
 
-from .serializers import CourierQRConfirmSerializer, CourierStatusUpdateSerializer
+from .finance import (
+    calculate_courier_finance,
+    process_qr_or_barcode_scan,
+    record_courier_payment,
+)
+from .models import CourierLedgerEntry, CourierPayment, ScanHistory
+from .serializers import (
+    CourierLedgerEntrySerializer,
+    CourierPaymentCreateSerializer,
+    CourierPaymentSerializer,
+    CourierQRConfirmSerializer,
+    CourierStatusUpdateSerializer,
+    ScanHistorySerializer,
+)
 
 
 def _base_orders_queryset():
     return Order.objects.select_related(
         "user", "courier", "courier__courier_profile"
-    ).prefetch_related("items__product", "history__changed_by")
+    ).prefetch_related("items__product__images", "history__changed_by")
 
 
 def _courier_orders_queryset(courier_user):
@@ -35,7 +49,6 @@ def _resolve_order_by_verification_code(raw_code: str) -> Order | None:
     if not cleaned:
         return None
 
-    # 1) Signed QR URL or raw QR token (<nonce>.<sig>)
     token_candidate = cleaned.rstrip("/").split("/")[-1].strip()
     if "." in token_candidate:
         order = _base_orders_queryset().filter(qr_code_token=token_candidate).first()
@@ -43,7 +56,6 @@ def _resolve_order_by_verification_code(raw_code: str) -> Order | None:
             return order
         return None
 
-    # 2) Order number (supports optional "ORDER:" or "#" prefix)
     order_code = cleaned
     if order_code.upper().startswith("ORDER:"):
         order_code = order_code[6:].strip()
@@ -55,7 +67,6 @@ def _resolve_order_by_verification_code(raw_code: str) -> Order | None:
     if order:
         return order
 
-    # 3) Order UUID
     try:
         parsed_uuid = uuid.UUID(order_code)
     except ValueError:
@@ -64,18 +75,19 @@ def _resolve_order_by_verification_code(raw_code: str) -> Order | None:
 
 
 class CourierStatsView(APIView):
-    """Summary delivery statistics for the logged-in courier."""
+    """Summary delivery & financial statistics for the logged-in courier."""
 
     permission_classes = (IsCourierRole,)
 
     @extend_schema(
         tags=["Courier Dashboard"],
-        summary="Get courier assigned and delivered statistics",
+        summary="Get courier assigned, delivered, and real-time finance statistics",
         responses={200: OpenApiTypes.OBJECT},
     )
     def get(self, request):
         qs = Order.objects.filter(courier=request.user)
         today = timezone.localdate()
+        finance = calculate_courier_finance(request.user)
         return Response(
             {
                 "assigned_count": qs.filter(status=OrderStatus.ASSIGNED).count(),
@@ -84,13 +96,61 @@ class CourierStatsView(APIView):
                     status=OrderStatus.DELIVERED, delivered_at__date=today
                 ).count(),
                 "total_delivered": qs.filter(status=OrderStatus.DELIVERED).count(),
+                "returned_count": qs.filter(status=OrderStatus.RETURNED).count(),
                 "is_available": getattr(
                     getattr(request.user, "courier_profile", None),
                     "is_available",
                     True,
                 ),
+                "finance": finance,
             }
         )
+
+
+class CourierFinanceView(APIView):
+    """Real-time debt calculation, payments, and ledger entries for the logged-in courier."""
+
+    permission_classes = (IsCourierRole,)
+
+    @extend_schema(
+        tags=["Courier Dashboard"],
+        summary="Get courier real-time financial summary, payments, and ledger",
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        finance = calculate_courier_finance(request.user)
+        payments = CourierPayment.objects.filter(courier=request.user).select_related(
+            "courier", "recorded_by"
+        )[:50]
+        ledger = CourierLedgerEntry.objects.filter(courier=request.user).select_related(
+            "courier", "order", "order_item", "actor"
+        )[:100]
+        return Response(
+            {
+                "summary": finance,
+                "payments": CourierPaymentSerializer(payments, many=True).data,
+                "ledger": CourierLedgerEntrySerializer(ledger, many=True).data,
+            }
+        )
+
+
+class CourierScanHistoryView(APIView):
+    """Recent QR/barcode scan history for the logged-in courier."""
+
+    permission_classes = (IsCourierRole,)
+
+    @extend_schema(
+        tags=["Courier Dashboard"],
+        summary="List recent QR/barcode scans for the authenticated courier",
+        responses={200: ScanHistorySerializer(many=True)},
+    )
+    def get(self, request):
+        logs = (
+            ScanHistory.objects.filter(courier=request.user)
+            .select_related("order", "order_item", "courier", "scanned_by")
+            .order_by("-created_at")[:100]
+        )
+        return Response(ScanHistorySerializer(logs, many=True).data)
 
 
 @extend_schema(tags=["Courier Dashboard"])
@@ -113,7 +173,7 @@ class CourierOrderViewSet(viewsets.ReadOnlyModelViewSet):
         return OrderDetailSerializer
 
     @extend_schema(
-        summary="Update assigned order delivery status (ON_THE_WAY or DELIVERED)",
+        summary="Update assigned order delivery status (ON_THE_WAY, DELIVERED, or RETURNED)",
         request=CourierStatusUpdateSerializer,
         responses={200: OrderDetailSerializer},
     )
@@ -145,6 +205,19 @@ class CourierOrderViewSet(viewsets.ReadOnlyModelViewSet):
                     }
                 )
 
+        if next_status == OrderStatus.RETURNED:
+            process_qr_or_barcode_scan(
+                raw_code=order.order_number,
+                actor=request.user,
+                action="return",
+                comment=serializer.validated_data.get("comment") or "Kuryer tomonidan qaytarildi",
+                request=request,
+            )
+            updated = _courier_orders_queryset(request.user).get(pk=order.pk)
+            return Response(
+                OrderDetailSerializer(updated, context={"request": request}).data
+            )
+
         mark_paid = (
             serializer.validated_data.get("mark_paid", True)
             if next_status == OrderStatus.DELIVERED
@@ -164,13 +237,13 @@ class CourierOrderViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class CourierVerifyQRView(APIView):
-    """Verify an order QR code or order ID and optionally confirm delivery as the assigned courier."""
+    """Scan QR/barcode or order ID to inspect, auto-dispatch, deliver, or return items."""
 
     permission_classes = (IsCourierRole,)
 
     @extend_schema(
         tags=["Courier Dashboard"],
-        summary="Verify QR code or order ID and optionally confirm delivery",
+        summary="Scan QR code, item barcode, or order ID with atomic status & finance updates",
         request=CourierQRConfirmSerializer,
         responses={200: OpenApiTypes.OBJECT},
     )
@@ -179,32 +252,140 @@ class CourierVerifyQRView(APIView):
         serializer.is_valid(raise_exception=True)
 
         raw_token = serializer.validated_data["qr_token"].strip()
-        order = _resolve_order_by_verification_code(raw_token)
-        if not order:
-            raise ValidationError("QR kod yoki buyurtma ID yaroqsiz yoki topilmadi.")
+        explicit_action = serializer.validated_data.get("action")
+        if explicit_action:
+            scan_action = explicit_action
+        elif serializer.validated_data.get("confirm_delivery"):
+            scan_action = "deliver"
+        else:
+            scan_action = "dispatch"
 
-        if order.courier_id != request.user.id:
-            raise PermissionDenied(
-                "Ushbu buyurtma sizga biriktirilmagan!"
-            )
-
-        if serializer.validated_data["confirm_delivery"] and order.status != OrderStatus.DELIVERED:
-            order = transition_order_status(
-                order=order,
-                new_status=OrderStatus.DELIVERED,
-                actor=request.user,
-                comment=serializer.validated_data.get("comment")
-                or "QR kod / buyurtma ID orqali topshirildi",
-                mark_paid=serializer.validated_data.get("mark_paid", True),
-            )
-            order = _courier_orders_queryset(request.user).get(pk=order.pk)
+        result = process_qr_or_barcode_scan(
+            raw_code=raw_token,
+            actor=request.user,
+            action=scan_action,
+            return_quantity=serializer.validated_data.get("return_quantity"),
+            mark_paid=serializer.validated_data.get("mark_paid", True),
+            comment=serializer.validated_data.get("comment", ""),
+            request=request,
+        )
 
         return Response(
             {
-                "verified": True,
+                "verified": result["verified"],
+                "action": result["action"],
+                "message": result["message"],
+                "quantity_affected": result["quantity_affected"],
+                "amount_affected": result["amount_affected"],
+                "item_summary": result["item_summary"],
+                "courier_finance": result["courier_finance"],
                 "order": OrderDetailSerializer(
-                    order, context={"request": request}
+                    result["order"], context={"request": request}
                 ).data,
             },
             status=status.HTTP_200_OK,
         )
+
+
+# ─── Admin / Operator Courier Finance & Scan Audit Endpoints ──────────────────
+
+
+class AdminCouriersFinanceSummaryView(APIView):
+    """Financial summary for all couriers (Admin & Operator panels)."""
+
+    permission_classes = (IsAdminOrOperator,)
+
+    @extend_schema(
+        tags=["Admin - Couriers Finance"],
+        summary="Get real-time financial debt summary for all couriers",
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        couriers = CustomUser.objects.filter(role=UserRole.COURIER).order_by("full_name")
+        summaries = [calculate_courier_finance(c) for c in couriers]
+        return Response({"results": summaries})
+
+
+class AdminCourierFinanceDetailView(APIView):
+    """Detailed finance, payments, ledger entries, and scan logs for a single courier."""
+
+    permission_classes = (IsAdminOrOperator,)
+
+    @extend_schema(
+        tags=["Admin - Couriers Finance"],
+        summary="Get single courier finance summary, payments, ledger, and scan logs",
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def get(self, request, courier_id):
+        courier = CustomUser.objects.filter(pk=courier_id, role=UserRole.COURIER).first()
+        if not courier:
+            raise NotFound("Kuryer topilmadi.")
+        finance = calculate_courier_finance(courier)
+        payments = CourierPayment.objects.filter(courier=courier).select_related(
+            "courier", "recorded_by"
+        )[:100]
+        ledger = CourierLedgerEntry.objects.filter(courier=courier).select_related(
+            "courier", "order", "order_item", "actor"
+        )[:150]
+        scans = ScanHistory.objects.filter(courier=courier).select_related(
+            "order", "order_item", "courier", "scanned_by"
+        )[:100]
+        return Response(
+            {
+                "summary": finance,
+                "payments": CourierPaymentSerializer(payments, many=True).data,
+                "ledger": CourierLedgerEntrySerializer(ledger, many=True).data,
+                "scan_history": ScanHistorySerializer(scans, many=True).data,
+            }
+        )
+
+
+class AdminRecordCourierPaymentView(APIView):
+    """Record a payment received from a courier and update remaining debt immediately."""
+
+    permission_classes = (IsAdminOrOperator,)
+
+    @extend_schema(
+        tags=["Admin - Couriers Finance"],
+        summary="Record courier payment toward product debt",
+        request=CourierPaymentCreateSerializer,
+        responses={201: OpenApiTypes.OBJECT},
+    )
+    def post(self, request):
+        serializer = CourierPaymentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payment = record_courier_payment(
+            courier_id=serializer.validated_data["courier_id"],
+            amount=serializer.validated_data["amount"],
+            payment_method=serializer.validated_data["payment_method"],
+            actor=request.user,
+            comment=serializer.validated_data.get("comment", ""),
+        )
+        finance = calculate_courier_finance(payment.courier)
+        return Response(
+            {
+                "payment": CourierPaymentSerializer(payment).data,
+                "summary": finance,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class AdminScanHistoryView(APIView):
+    """Global QR/barcode scan history log for Admin and Operator."""
+
+    permission_classes = (IsAdminOrOperator,)
+
+    @extend_schema(
+        tags=["Admin - Couriers Finance"],
+        summary="Get global QR/barcode scan history",
+        responses={200: ScanHistorySerializer(many=True)},
+    )
+    def get(self, request):
+        courier_id = request.query_params.get("courier_id")
+        logs = ScanHistory.objects.select_related(
+            "order", "order_item", "courier", "scanned_by"
+        ).order_by("-created_at")
+        if courier_id:
+            logs = logs.filter(courier_id=courier_id)
+        return Response(ScanHistorySerializer(logs[:200], many=True).data)

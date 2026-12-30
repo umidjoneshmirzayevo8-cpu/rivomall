@@ -59,6 +59,7 @@ def _build_database_config() -> dict:
     return {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": sqlite_path or (BASE_DIR / "db.sqlite3"),
+        "OPTIONS": {"timeout": 20},
     }
 
 

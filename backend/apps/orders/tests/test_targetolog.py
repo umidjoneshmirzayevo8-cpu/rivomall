@@ -1,0 +1,243 @@
+"""Tests for Targetolog role, isolated analytics, ad spend, commission, and admin oversight."""
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from apps.authentication.models import CustomUser, TelegramContact, UserRole
+from apps.orders.models import OrderStatus
+from apps.orders.services import create_order_from_items
+from apps.products.models import Category, Product
+from apps.settings_app.models import StoreSetting
+
+
+class TargetologPanelTests(TestCase):
+    def setUp(self):
+        StoreSetting.objects.update_or_create(
+            id=1,
+            defaults={
+                "is_store_open": True,
+                "cash_payment_enabled": True,
+                "card_payment_enabled": True,
+                "delivery_base_fee": Decimal("0.00"),
+                "free_delivery_threshold": Decimal("0.00"),
+            },
+        )
+        self.admin = CustomUser.objects.create_superuser(
+            phone_number="+998908000001",
+            password="AdminPassword123!",
+            full_name="Main Admin",
+        )
+        self.customer = CustomUser.objects.create_user(
+            phone_number="+998908000002",
+            password="CustomerPassword123!",
+            full_name="Customer",
+            role=UserRole.CUSTOMER,
+        )
+        self.cat = Category.objects.create(name="Texnika", slug="texnika")
+        self.led = Product.objects.create(
+            name="LED Lamp",
+            slug="led-lamp",
+            sku="LED-99",
+            category=self.cat,
+            price=Decimal("200000.00"),
+            stock_quantity=100,
+            is_active=True,
+        )
+        self.watch = Product.objects.create(
+            name="Watch Pro",
+            slug="watch-pro",
+            sku="WTC-99",
+            category=self.cat,
+            price=Decimal("500000.00"),
+            stock_quantity=100,
+            is_active=True,
+        )
+
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+
+    def test_targetolog_lifecycle_isolation_spend_and_commission(self):
+        # 1. Admin creates Targetolog A without assigned_campaigns (10% commission)
+        res_a = self.admin_client.post(
+            "/api/v1/auth/admin/targetologs/",
+            {
+                "full_name": "Target A",
+                "phone_number": "+998908100001",
+                "username": "target_a",
+                "password": "StrongPassword123!",
+                "commission_percent": "10.00",
+            },
+            format="json",
+        )
+        self.assertEqual(res_a.status_code, 201)
+
+        # 2. Admin creates Targetolog B without assigned_campaigns (5% commission)
+        res_b = self.admin_client.post(
+            "/api/v1/auth/admin/targetologs/",
+            {
+                "full_name": "Target B",
+                "phone_number": "+998908100002",
+                "username": "target_b",
+                "password": "StrongPassword123!",
+                "commission_percent": "5.00",
+            },
+            format="json",
+        )
+        self.assertEqual(res_b.status_code, 201)
+
+        # 4. Storefront login rejects TARGETOLOG, /target-gate/login/ accepts
+        anon = APIClient()
+        self.assertEqual(
+            anon.post(
+                "/api/v1/auth/login/",
+                {"phone_number": "target_a", "password": "StrongPassword123!"},
+                format="json",
+            ).status_code,
+            403,
+        )
+        login_a = anon.post(
+            "/api/v1/auth/target-gate/login/",
+            {"phone_number": "target_a", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(login_a.status_code, 200)
+        client_a = APIClient()
+        client_a.credentials(HTTP_AUTHORIZATION=f"Bearer {login_a.data['access']}")
+
+        # 5. Create orders: 2 LED (1 valid = 400k, 1 cancelled = 200k), 1 Watch (500k)
+        with patch("apps.notifications.services.send_telegram_message", return_value=(True, "")):
+            o_led_ok = create_order_from_items(
+                user=self.customer,
+                items_payload=[{"product_id": self.led.id, "quantity": 2}],
+                customer_name="Ali",
+                customer_phone="+998908200001",
+                delivery_region="Toshkent shahri",
+                delivery_address="Chilonzor",
+                utm_source="instagram",
+                utm_campaign="led",
+            )
+            o_led_cancel = create_order_from_items(
+                user=self.customer,
+                items_payload=[{"product_id": self.led.id, "quantity": 1}],
+                customer_name="Vali",
+                customer_phone="+998908200002",
+                delivery_region="Toshkent shahri",
+                delivery_address="Sergeli",
+                utm_source="instagram",
+                utm_campaign="led",
+            )
+            create_order_from_items(
+                user=self.customer,
+                items_payload=[{"product_id": self.watch.id, "quantity": 1}],
+                customer_name="Sardor",
+                customer_phone="+998908200003",
+                delivery_region="Samarqand viloyati",
+                delivery_address="Registon",
+                utm_source="instagram",
+                utm_campaign="watch",
+            )
+            self.admin_client.post(
+                f"/api/v1/orders/admin/orders/{o_led_ok.id}/change-status/",
+                {"status": OrderStatus.DELIVERED, "mark_paid": True},
+                format="json",
+            )
+            self.admin_client.post(
+                f"/api/v1/orders/admin/orders/{o_led_cancel.id}/change-status/",
+                {"status": OrderStatus.CANCELLED},
+                format="json",
+            )
+
+        # 6. Targetolog A can record spend for ANY campaign
+        today_str = timezone.localdate().isoformat()
+        sp_ok = client_a.post(
+            "/api/v1/orders/targetolog/spends/",
+            {"utm_campaign": "led", "spend_date": today_str, "amount": "50000.00", "note": "Meta Ads"},
+            format="json",
+        )
+        self.assertEqual(sp_ok.status_code, 201)
+
+        # 7. Targetolog A dashboard sees ALL campaigns (led + watch):
+        # 3 total orders, 2 valid (400k + 500k = 900k), 1 delivered, 1 cancelled, 10% commission = 90k
+        dash = client_a.get("/api/v1/orders/targetolog/dashboard/?preset=today")
+        self.assertEqual(dash.status_code, 200)
+        s = dash.data["summary"]
+        self.assertEqual(s["total_orders"], 3)
+        self.assertEqual(s["sold_orders"], 2)
+        self.assertEqual(s["delivered_orders"], 1)
+        self.assertEqual(s["cancelled_orders"], 1)
+        self.assertEqual(s["sold_items"], 3)
+        self.assertEqual(Decimal(s["sold_revenue"]), Decimal("900000.00"))
+        self.assertEqual(Decimal(s["ad_spend"]), Decimal("50000.00"))
+        self.assertEqual(Decimal(s["commission_earned"]), Decimal("90000.00"))
+        self.assertEqual(len(dash.data["products"]), 2)
+        self.assertEqual(len(dash.data["daily"]), 1)
+        self.assertEqual(len(dash.data["monthly"]), 1)
+
+        # 8. Admin overview sees BOTH targetologs
+        ov = self.admin_client.get("/api/v1/orders/admin/targetologs-overview/?preset=today")
+        self.assertEqual(ov.status_code, 200)
+        self.assertEqual(len(ov.data["results"]), 2)
+
+    def test_targetolog_telegram_otp_onboarding_flow(self):
+        TelegramContact.objects.create(
+            telegram_id=555666777,
+            telegram_username="target_otp_user",
+            full_name="Target OTP User",
+        )
+        sent_messages = []
+
+        def fake_send(chat_id, text, reply_markup=None):
+            sent_messages.append((chat_id, text))
+            return True, ""
+
+        with patch("apps.authentication.courier_onboarding.send_telegram_message", side_effect=fake_send), \
+             patch("apps.authentication.serializers.send_telegram_message", side_effect=fake_send):
+            # Step 1: Send OTP code to @target_otp_user
+            s1 = self.admin_client.post(
+                "/api/v1/auth/admin/targetologs/send-code/",
+                {"telegram_username": "@target_otp_user"},
+                format="json",
+            )
+            self.assertEqual(s1.status_code, 200)
+            challenge_id = s1.data["challenge_id"]
+            self.assertEqual(len(sent_messages), 1)
+
+            # Extract 6-digit code from message
+            import re
+            match = re.search(r"<code>(\d{6})</code>", sent_messages[0][1])
+            self.assertIsNotNone(match)
+            code = match.group(1)
+
+            # Step 2: Verify OTP code
+            s2 = self.admin_client.post(
+                "/api/v1/auth/admin/targetologs/verify-code/",
+                {"challenge_id": challenge_id, "code": code},
+                format="json",
+            )
+            self.assertEqual(s2.status_code, 200)
+            token = s2.data["verification_token"]
+
+            # Step 3: Create Targetolog with verification_token
+            with self.captureOnCommitCallbacks(execute=True):
+                s3 = self.admin_client.post(
+                    "/api/v1/auth/admin/targetologs/",
+                    {
+                        "verification_token": token,
+                        "full_name": "Target OTP User",
+                        "phone_number": "+998908999999",
+                        "username": "target_otp",
+                        "password": "StrongPassword123!",
+                        "assigned_campaigns": "cosmos",
+                        "commission_percent": "7.50",
+                    },
+                    format="json",
+                )
+            self.assertEqual(s3.status_code, 201)
+            self.assertEqual(s3.data["role"], UserRole.TARGETOLOG)
+            self.assertEqual(s3.data["telegram_id"], 555666777)
+            self.assertEqual(s3.data["telegram_username"], "target_otp_user")
+            self.assertEqual(len(sent_messages), 2)
+

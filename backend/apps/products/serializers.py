@@ -138,6 +138,19 @@ class ProductListSerializer(serializers.ModelSerializer):
         return img.image.url
 
 
+class AdminProductListSerializer(ProductListSerializer):
+    """Admin product list serializer with annotated order count and total quantity."""
+
+    orders_count = serializers.IntegerField(read_only=True, default=0)
+    ordered_quantity = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta(ProductListSerializer.Meta):
+        fields = ProductListSerializer.Meta.fields + (
+            "orders_count",
+            "ordered_quantity",
+        )
+
+
 class ProductDetailSerializer(ProductListSerializer):
     """Full product details including gallery images and specifications."""
 

@@ -13,6 +13,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from apps.authentication.models import CustomUser, UserRole
+from apps.orders.models import Order, OrderItem, OrderStatus, PaymentMethod
 from apps.products.models import Brand, Category, Product, ProductImage
 
 
@@ -143,3 +144,64 @@ class CatalogAPITests(APITestCase):
             self.assertEqual(len(home_resp.data["featured_products"]), 1)
             self.assertEqual(len(home_resp.data["discounted_products"]), 1)
             self.assertEqual(len(home_resp.data["popular_categories"]), 2)
+
+    def test_admin_product_orders_count_and_customer_details_endpoint(self):
+        product = Product.objects.create(
+            name="MacBook Air M3",
+            category=self.parent_cat,
+            brand=self.brand,
+            price=Decimal("15000000.00"),
+            stock_quantity=10,
+        )
+        order = Order.objects.create(
+            user=self.customer,
+            status=OrderStatus.CONFIRMED,
+            payment_method=PaymentMethod.CASH,
+            total_products_amount=Decimal("30000000.00"),
+            delivery_fee=Decimal("0.00"),
+            final_amount=Decimal("30000000.00"),
+            customer_name="Alisher Valiyev",
+            customer_phone="+998901112233",
+            delivery_address="Toshkent, Chilonzor 5",
+            delivery_landmark="Oqtepa yonida",
+            notes="Kechqurun olib keling",
+        )
+        OrderItem.objects.create(
+            order=order,
+            product=product,
+            product_name_snapshot=product.name,
+            product_sku_snapshot=product.sku,
+            unit_price_snapshot=product.price,
+            quantity=2,
+            total_price_snapshot=Decimal("30000000.00"),
+        )
+
+        # Customer cannot view admin product orders
+        self.client.force_authenticate(user=self.customer)
+        self.assertEqual(
+            self.client.get(
+                reverse("admin-products-orders", args=[product.id])
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Admin sees annotated orders_count and full customer order details
+        self.client.force_authenticate(user=self.admin)
+        list_resp = self.client.get(reverse("admin-products-list"))
+        self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
+        item = list_resp.data["results"][0]
+        self.assertEqual(item["orders_count"], 1)
+        self.assertEqual(item["ordered_quantity"], 2)
+
+        orders_resp = self.client.get(
+            reverse("admin-products-orders", args=[product.id])
+        )
+        self.assertEqual(orders_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(orders_resp.data["orders_count"], 1)
+        self.assertEqual(orders_resp.data["total_quantity"], 2)
+        ord_entry = orders_resp.data["orders"][0]
+        self.assertEqual(ord_entry["customer_name"], "Alisher Valiyev")
+        self.assertEqual(ord_entry["customer_phone"], "+998901112233")
+        self.assertEqual(ord_entry["delivery_address"], "Toshkent, Chilonzor 5")
+        self.assertEqual(ord_entry["delivery_landmark"], "Oqtepa yonida")
+        self.assertEqual(ord_entry["quantity"], 2)

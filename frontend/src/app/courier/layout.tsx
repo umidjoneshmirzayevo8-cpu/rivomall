@@ -30,7 +30,7 @@ export default function CourierLayout({
 
   useEffect(() => {
     if (!loading && !isAuthenticated) {
-      router.replace("/delivermanagement");
+      router.replace("/kuryermanagement");
     }
   }, [loading, isAuthenticated, router]);
 
@@ -125,7 +125,7 @@ export default function CourierLayout({
               type="button"
               onClick={async () => {
                 await logout();
-                router.push("/delivermanagement");
+                router.push("/kuryermanagement");
               }}
               className="flex h-9 w-9 items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-400"
               title="Chiqish"

@@ -1,4 +1,5 @@
 """Custom user and profile models for RivoMall."""
+from decimal import Decimal
 import uuid
 
 from django.contrib.auth.base_user import BaseUserManager
@@ -15,6 +16,8 @@ class UserRole(models.TextChoices):
 
     CUSTOMER = "CUSTOMER", "Customer"
     COURIER = "COURIER", "Courier"
+    OPERATOR = "OPERATOR", "Operator"
+    TARGETOLOG = "TARGETOLOG", "Targetolog"
     ADMIN = "ADMIN", "Admin"
     SUPERADMIN = "SUPERADMIN", "Super Admin"
 
@@ -103,9 +106,16 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         db_index=True,
     )
     telegram_id = models.BigIntegerField(
-        unique=True, null=True, blank=True, db_index=True
+        null=True, blank=True, db_index=True
     )
     telegram_username = models.CharField(max_length=100, blank=True, default="")
+    assigned_region = models.CharField(
+        max_length=100, blank=True, default="", db_index=True
+    )
+    assigned_campaigns = models.TextField(blank=True, default="")
+    commission_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, default=Decimal("0.00")
+    )
     avatar = models.ImageField(upload_to="avatars/%Y/%m/", null=True, blank=True)
 
     is_active = models.BooleanField(default=True)
@@ -127,7 +137,17 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
             models.CheckConstraint(
                 condition=models.Q(role__in=UserRole.values),
                 name="valid_user_role",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["telegram_id", "role"],
+                condition=models.Q(telegram_id__isnull=False),
+                name="unique_telegram_id_per_role",
+            ),
+            models.UniqueConstraint(
+                fields=["assigned_region"],
+                condition=models.Q(role=UserRole.OPERATOR) & ~models.Q(assigned_region=""),
+                name="unique_operator_per_region",
+            ),
         ]
 
     def save(self, *args, **kwargs) -> None:
@@ -162,6 +182,27 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     @property
     def is_courier(self) -> bool:
         return self.role == UserRole.COURIER
+
+    @property
+    def is_operator(self) -> bool:
+        return self.role == UserRole.OPERATOR
+
+    @property
+    def is_targetolog(self) -> bool:
+        return self.role == UserRole.TARGETOLOG
+
+    @property
+    def campaign_list(self) -> list[str]:
+        if not self.assigned_campaigns:
+            return []
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in self.assigned_campaigns.split(","):
+            slug = raw.strip().lower()
+            if slug and slug not in seen:
+                seen.add(slug)
+                out.append(slug)
+        return out
 
     @property
     def is_admin_role(self) -> bool:

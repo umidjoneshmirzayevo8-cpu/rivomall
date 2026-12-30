@@ -122,11 +122,16 @@ def notify_new_order(order) -> None:
         )
 
     notes_line = f"\n\U0001f4dd Izoh: {order.notes}" if getattr(order, "notes", None) else ""
+    region_line = (
+        f"\n\U0001f5fa Viloyat: <b>{order.delivery_region}</b>"
+        if getattr(order, "delivery_region", None)
+        else ""
+    )
 
     message = (
         f"\U0001f195 <b>Yangi buyurtma: #{order.order_number}</b>\n\n"
         f"\U0001f464 Mijoz: <b>{order.customer_name}</b>\n"
-        f"\U0001f4de Telefon: <code>{order.customer_phone}</code>{secondary_phone}\n"
+        f"\U0001f4de Telefon: <code>{order.customer_phone}</code>{secondary_phone}{region_line}\n"
         f"\U0001f4cd Manzil: {order.delivery_address}{landmark_line}{maps_link}{notes_line}\n"
         f"\U0001f4b3 To\u02bclov usuli: <b>{payment_label}</b>\n\n"
         f"\U0001f4e6 <b>Mahsulotlar:</b>\n{items_lines}\n\n"
@@ -191,6 +196,32 @@ def notify_new_order(order) -> None:
                 recipient=admin_user,
                 reply_markup=reply_markup,
             )
+
+    # Notify ONLY the regional operator assigned to this order's delivery_region
+    order_region = (getattr(order, "delivery_region", "") or "").strip()
+    if order_region:
+        regional_operators = CustomUser.objects.filter(
+            role=UserRole.OPERATOR,
+            assigned_region=order_region,
+            is_active=True,
+            telegram_id__isnull=False,
+        )
+        operator_message = (
+            f"{message}\n\n"
+            "\U0001f3a7 <i>Ushbu buyurtma sizning viloyatingizga tegishli. "
+            "Operator paneli (/operator/) orqali boshqaring.</i>"
+        )
+        for op_user in regional_operators:
+            chat_str = str(op_user.telegram_id)
+            if chat_str not in sent_chats:
+                sent_chats.add(chat_str)
+                _dispatch_and_log(
+                    event_type=NotificationEventType.NEW_ORDER,
+                    order_number=order.order_number,
+                    chat_id=chat_str,
+                    message=operator_message,
+                    recipient=op_user,
+                )
 
 
 def notify_courier_assigned(order) -> None:

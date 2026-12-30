@@ -13,12 +13,19 @@ import {
   Trash2,
   Truck,
   UserPlus,
+  Wallet,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
-import { VEHICLE_TYPE_LABEL } from "@/lib/format";
+import { formatPrice, VEHICLE_TYPE_LABEL } from "@/lib/format";
 import { useToast } from "@/store/ToastContext";
 import { Modal } from "@/components/ui/Modal";
-import type { PaginatedResponse, User, VehicleType } from "@/types";
+import type {
+  CourierFinanceSummary,
+  PaginatedResponse,
+  PaymentMethod,
+  User,
+  VehicleType,
+} from "@/types";
 
 // ─── OTP flow types ───────────────────────────────────────────────────────────
 type Step = 1 | 2 | 3; // 1: telegram, 2: OTP, 3: details
@@ -52,7 +59,13 @@ export default function AdminCouriersPage() {
   const { showToast } = useToast();
 
   const [couriers, setCouriers] = useState<User[]>([]);
+  const [financeMap, setFinanceMap] = useState<Record<string, CourierFinanceSummary>>({});
   const [loading, setLoading] = useState(true);
+  const [payCourier, setPayCourier] = useState<User | null>(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payMethod, setPayMethod] = useState<PaymentMethod>("CASH");
+  const [payComment, setPayComment] = useState("");
+  const [payBusy, setPayBusy] = useState(false);
 
   // ── modal state ──────────────────────────────────────────────────────────
   const [modalOpen, setModalOpen] = useState(false);
@@ -82,16 +95,48 @@ export default function AdminCouriersPage() {
   const loadCouriers = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiRequest<PaginatedResponse<User>>(
-        "/auth/admin/couriers/?page_size=100"
-      );
+      const [res, finRes] = await Promise.all([
+        apiRequest<PaginatedResponse<User>>("/auth/admin/couriers/?page_size=100"),
+        apiRequest<{ results: CourierFinanceSummary[] }>("/courier/admin/finance/").catch(() => ({ results: [] })),
+      ]);
       setCouriers(res.results);
+      const map: Record<string, CourierFinanceSummary> = {};
+      for (const f of finRes.results) {
+        map[f.courier_id] = f;
+      }
+      setFinanceMap(map);
     } catch {
       setCouriers([]);
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleRecordPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payCourier) return;
+    setPayBusy(true);
+    try {
+      await apiRequest("/courier/admin/payments/", {
+        method: "POST",
+        body: {
+          courier_id: payCourier.id,
+          amount: payAmount,
+          payment_method: payMethod,
+          comment: payComment,
+        },
+      });
+      showToast("Kuryer to‘lovi saqlandi va qarzdorlik yangilandi", "success");
+      setPayCourier(null);
+      setPayAmount("");
+      setPayComment("");
+      loadCouriers();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "To‘lovni saqlashda xatolik", "error");
+    } finally {
+      setPayBusy(false);
+    }
+  };
 
   useEffect(() => {
     loadCouriers();
@@ -267,10 +312,16 @@ export default function AdminCouriersPage() {
     if (!deletingCourier) return;
     setBusy(true);
     try {
-      await apiRequest(`/auth/admin/couriers/${deletingCourier.id}/`, {
-        method: "DELETE",
-      });
-      showToast(`${deletingCourier.full_name} akkaunti o'chirildi`, "success");
+      const res = await apiRequest<{ detail?: string }>(
+        `/auth/admin/couriers/${deletingCourier.id}/`,
+        {
+          method: "DELETE",
+        }
+      );
+      showToast(
+        res?.detail || `${deletingCourier.full_name} akkaunti o'chirildi`,
+        "success"
+      );
       setDeletingCourier(null);
       loadCouriers();
     } catch (err) {
@@ -370,9 +421,48 @@ export default function AdminCouriersPage() {
                     </span>
                   )}
                 </div>
+                {financeMap[c.id] && (
+                  <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-2xl border border-zinc-100 bg-zinc-50 p-2.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
+                    <div>
+                      <span className="text-zinc-500">Berilgan:</span>{" "}
+                      <strong>{financeMap[c.id].assigned_quantity}</strong>
+                    </div>
+                    <div>
+                      <span className="text-emerald-600">Sotilgan:</span>{" "}
+                      <strong>{financeMap[c.id].sold_quantity}</strong>
+                    </div>
+                    <div>
+                      <span className="text-amber-600">Qaytgan:</span>{" "}
+                      <strong>{financeMap[c.id].returned_quantity}</strong>
+                    </div>
+                    <div>
+                      <span className="text-zinc-500">To‘langan:</span>{" "}
+                      <strong>{formatPrice(financeMap[c.id].paid_amount)}</strong>
+                    </div>
+                    <div className="col-span-2 border-t border-zinc-200/70 pt-1.5 dark:border-zinc-800">
+                      <span className="text-zinc-500">Qolgan qarzdorlik:</span>{" "}
+                      <strong className="text-rose-600 dark:text-rose-400">
+                        {formatPrice(financeMap[c.id].current_debt)}
+                      </strong>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <div className="mt-4 flex gap-2">
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPayCourier(c);
+                    setPayAmount("");
+                    setPayMethod("CASH");
+                    setPayComment("");
+                  }}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-50 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300"
+                >
+                  <Wallet className="h-3.5 w-3.5" />
+                  To‘lov
+                </button>
                 <button
                   type="button"
                   onClick={() => openEdit(c)}
@@ -406,6 +496,74 @@ export default function AdminCouriersPage() {
           ))}
         </div>
       )}
+
+      {/* Payment Modal */}
+      <Modal
+        open={Boolean(payCourier)}
+        onClose={() => setPayCourier(null)}
+        title={payCourier ? `To‘lov kiritish — ${payCourier.full_name}` : "To‘lov"}
+      >
+        {payCourier && (
+          <form onSubmit={handleRecordPayment} className="space-y-4">
+            {financeMap[payCourier.id] && (
+              <div className="rounded-2xl bg-zinc-50 p-3.5 text-xs dark:bg-zinc-950">
+                <p className="text-zinc-500">
+                  Joriy qarzdorlik:{" "}
+                  <strong className="text-rose-600 dark:text-rose-400">
+                    {formatPrice(financeMap[payCourier.id].current_debt)}
+                  </strong>
+                </p>
+                <p className="mt-1 text-zinc-400">
+                  Berilgan ({formatPrice(financeMap[payCourier.id].assigned_amount)}) −
+                  Qaytgan ({formatPrice(financeMap[payCourier.id].returned_amount)}) −
+                  To‘langan ({formatPrice(financeMap[payCourier.id].paid_amount)})
+                </p>
+              </div>
+            )}
+            <div>
+              <label className={LABEL_CLS}>To‘lov summasi (so‘m) *</label>
+              <input
+                required
+                type="number"
+                min={1}
+                step="0.01"
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)}
+                placeholder="Masalan: 2000000"
+                className={INPUT_CLS}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLS}>To‘lov turi</label>
+              <select
+                value={payMethod}
+                onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
+                className={INPUT_CLS}
+              >
+                <option value="CASH">Naqd pul</option>
+                <option value="CARD">Karta / O‘tkazma</option>
+              </select>
+            </div>
+            <div>
+              <label className={LABEL_CLS}>Izoh (ixtiyoriy)</label>
+              <input
+                value={payComment}
+                onChange={(e) => setPayComment(e.target.value)}
+                placeholder="Masalan: Haftalik hisob-kitob"
+                className={INPUT_CLS}
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={payBusy}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+            >
+              {payBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wallet className="h-4 w-4" />}
+              To‘lovni saqlash
+            </button>
+          </form>
+        )}
+      </Modal>
 
       {/* Modal */}
       <Modal

@@ -13,7 +13,7 @@ from rest_framework.views import APIView
 
 from apps.notifications.services import send_telegram_message
 
-from .models import CustomUser
+from .models import CustomUser, UserRole
 from .serializers import UserSerializer, issue_jwt_tokens_for_user
 from .telegram_register import (
     MAX_OTP_ATTEMPTS,
@@ -75,6 +75,7 @@ class PasswordResetSendCodeView(APIView):
         user = CustomUser.objects.filter(
             telegram_username__iexact=username,
             telegram_id__isnull=False,
+            role=UserRole.CUSTOMER,
             is_active=True,
         ).first()
         if not user:

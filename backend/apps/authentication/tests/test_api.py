@@ -246,8 +246,17 @@ class AuthAndPermissionsAPITests(APITestCase):
         self.assertEqual(health_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(health_resp.data["status"], "ok")
 
-        schema_resp = self.client.get(reverse("api-schema"))
-        self.assertEqual(schema_resp.status_code, status.HTTP_200_OK)
+        robots_resp = self.client.get(reverse("robots-txt"))
+        self.assertEqual(robots_resp.status_code, status.HTTP_200_OK)
+        self.assertIn(b"Sitemap:", robots_resp.content)
+
+        sitemap_resp = self.client.get(reverse("sitemap-xml"))
+        self.assertEqual(sitemap_resp.status_code, status.HTTP_200_OK)
+        self.assertIn(b"<urlset", sitemap_resp.content)
+
+        # In non-DEBUG mode (production security), OpenAPI schema is hidden
+        schema_direct = self.client.get("/api/schema/")
+        self.assertEqual(schema_direct.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_admin_courier_telegram_otp_onboarding_login_and_delete(self):
         cache.clear()
@@ -305,15 +314,14 @@ class AuthAndPermissionsAPITests(APITestCase):
         self.assertEqual(create_resp.data["telegram_username"], "temur_kuryer")
         mock_welcome.assert_called_once()
 
-        # Courier logs in using username + password
+        # Storefront login must reject COURIER with 403
         self.client.force_authenticate(user=None)
         login_resp = self.client.post(
             self.login_url,
             {"phone_number": "kuryer_temur", "password": "CourierPassword123!"},
             format="json",
         )
-        self.assertEqual(login_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(login_resp.data["user"]["role"], UserRole.COURIER)
+        self.assertEqual(login_resp.status_code, status.HTTP_403_FORBIDDEN)
 
         # Admin deletes courier account
         self._authenticate(self.admin_user)
@@ -391,44 +399,211 @@ class AuthAndPermissionsAPITests(APITestCase):
         )
         self.assertEqual(dup_resp.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_courier_login_endpoint_allows_courier_and_rejects_customer_and_admin(self):
+    def test_courier_gate_two_step_otp_allows_courier_and_rejects_others(self):
+        cache.clear()
         courier = CustomUser.objects.create_user(
             phone_number="+998901112255",
             username="kuryer_login_test",
             full_name="Test Kuryer",
             role=UserRole.COURIER,
+            telegram_id=111222333,
+            telegram_username="kuryer_tg_test",
             password="CourierPassword123!",
         )
         customer = CustomUser.objects.create_user(
             phone_number="+998901112266",
             full_name="Oddiy Mijoz",
             role=UserRole.CUSTOMER,
+            telegram_id=222333444,
             password="CustomerPassword123!",
         )
-        url = reverse("auth-courier-login")
+        request_url = reverse("auth-courier-gate-request")
+        verify_url = reverse("auth-courier-gate-verify")
 
-        # 1) Courier can log in via username
-        ok_resp = self.client.post(
-            url,
-            {"login": courier.username, "password": "CourierPassword123!"},
+        # 1) Courier requests OTP via login & password
+        with patch(
+            "apps.authentication.staff_gate.send_telegram_message",
+            return_value=(True, ""),
+        ) as mock_send:
+            req_resp = self.client.post(
+                request_url,
+                {"login": courier.username, "password": "CourierPassword123!"},
+                format="json",
+            )
+        self.assertEqual(req_resp.status_code, status.HTTP_200_OK)
+        mock_send.assert_called_once()
+        self.assertEqual(mock_send.call_args.args[0], courier.telegram_id)
+        challenge_id = req_resp.data["challenge_id"]
+        code = cache.get(f"staff_gate_otp:courier:{challenge_id}")["code"]
+
+        # Verify OTP issues JWT tokens
+        verify_resp = self.client.post(
+            verify_url,
+            {"challenge_id": challenge_id, "code": code},
             format="json",
         )
-        self.assertEqual(ok_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(ok_resp.data["user"]["role"], UserRole.COURIER)
-        self.assertIn("access", ok_resp.data)
+        self.assertEqual(verify_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(verify_resp.data["user"]["role"], UserRole.COURIER)
+        self.assertIn("access", verify_resp.data)
 
-        # 2) Regular customer must be rejected with 403
+        # 2) Regular customer must be rejected with 403 on courier gate
         cust_resp = self.client.post(
-            url,
+            request_url,
             {"login": customer.phone_number, "password": "CustomerPassword123!"},
             format="json",
         )
         self.assertEqual(cust_resp.status_code, status.HTTP_403_FORBIDDEN)
 
-        # 3) Admin must also be rejected with 403 on courier-only endpoint
+        # 3) Admin must also be rejected with 403 on courier gate
         admin_resp = self.client.post(
-            url,
+            request_url,
             {"login": self.admin_user.phone_number, "password": "AdminPassword123!"},
             format="json",
         )
         self.assertEqual(admin_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_operator_onboarding_two_step_gate_and_permissions(self):
+        cache.clear()
+        TelegramContact.objects.create(
+            telegram_id=888999000,
+            telegram_username="dilnoza_op",
+            full_name="Dilnoza",
+        )
+        self._authenticate(self.admin_user)
+
+        with patch(
+            "apps.authentication.courier_onboarding.send_telegram_message",
+            return_value=(True, ""),
+        ) as mock_otp_send:
+            send_resp = self.client.post(
+                reverse("admin-operators-send-code"),
+                {"telegram_username": "@dilnoza_op"},
+                format="json",
+            )
+        self.assertEqual(send_resp.status_code, status.HTTP_200_OK)
+        mock_otp_send.assert_called_once()
+        challenge_id = send_resp.data["challenge_id"]
+        code = cache.get(f"operator_otp:{challenge_id}")["code"]
+
+        verify_resp = self.client.post(
+            reverse("admin-operators-verify-code"),
+            {"challenge_id": challenge_id, "code": code},
+            format="json",
+        )
+        self.assertEqual(verify_resp.status_code, status.HTTP_200_OK)
+        verification_token = verify_resp.data["verification_token"]
+
+        operators_url = reverse("admin-operators-list")
+        with patch(
+            "apps.authentication.serializers.send_telegram_message",
+            return_value=(True, ""),
+        ) as mock_welcome:
+            with self.captureOnCommitCallbacks(execute=True):
+                create_resp = self.client.post(
+                    operators_url,
+                    {
+                        "verification_token": verification_token,
+                        "username": "op_dilnoza",
+                        "full_name": "Dilnoza Operator",
+                        "phone_number": "908887766",
+                        "password": "OperatorPassword123!",
+                        "assigned_region": "Toshkent shahri",
+                    },
+                    format="json",
+                )
+        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
+        operator_id = create_resp.data["id"]
+        self.assertEqual(create_resp.data["role"], UserRole.OPERATOR)
+        self.assertEqual(create_resp.data["telegram_id"], 888999000)
+        mock_welcome.assert_called_once()
+
+        # Storefront login must reject OPERATOR and ADMIN with 403
+        self.client.force_authenticate(user=None)
+        self.assertEqual(
+            self.client.post(
+                self.login_url,
+                {"phone_number": "op_dilnoza", "password": "OperatorPassword123!"},
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(
+                self.login_url,
+                {"phone_number": self.admin_user.phone_number, "password": "AdminPassword123!"},
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Operator logs in via 2-step operator gate (credentials -> OTP to operator's Telegram)
+        op_req_url = reverse("auth-operator-gate-request")
+        op_ver_url = reverse("auth-operator-gate-verify")
+        with patch(
+            "apps.authentication.staff_gate.send_telegram_message",
+            return_value=(True, ""),
+        ) as mock_gate_send:
+            gate_req = self.client.post(
+                op_req_url,
+                {"login": "op_dilnoza", "password": "OperatorPassword123!"},
+                format="json",
+            )
+        self.assertEqual(gate_req.status_code, status.HTTP_200_OK)
+        mock_gate_send.assert_called_once()
+        self.assertEqual(mock_gate_send.call_args.args[0], 888999000)
+        op_challenge = gate_req.data["challenge_id"]
+        op_code = cache.get(f"staff_gate_otp:operator:{op_challenge}")["code"]
+
+        gate_ver = self.client.post(
+            op_ver_url,
+            {"challenge_id": op_challenge, "code": op_code},
+            format="json",
+        )
+        self.assertEqual(gate_ver.status_code, status.HTTP_200_OK)
+        self.assertEqual(gate_ver.data["user"]["role"], UserRole.OPERATOR)
+
+        # Operator permissions: can read orders/couriers/customers/stats, cannot manage operators/couriers/settings
+        operator_user = CustomUser.objects.get(id=operator_id)
+        self._authenticate(operator_user)
+        self.assertEqual(self.client.get(reverse("admin-orders-list")).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.get(reverse("admin-stats")).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.get(self.admin_couriers_url).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.get(self.admin_customers_url).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.get(operators_url).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get(reverse("admin-statistics")).status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_delete_courier_with_orders_demotes_to_customer(self):
+        from decimal import Decimal
+        from apps.orders.models import Order, OrderStatus, PaymentMethod
+
+        courier = CustomUser.objects.create_user(
+            phone_number="+998901119988",
+            username="kuryer_with_orders",
+            full_name="Buyurtmali Kuryer",
+            role=UserRole.COURIER,
+            password="CourierPassword123!",
+        )
+        Order.objects.create(
+            user=courier,
+            status=OrderStatus.NEW,
+            payment_method=PaymentMethod.CASH,
+            total_products_amount=Decimal("50000.00"),
+            delivery_fee=Decimal("0.00"),
+            final_amount=Decimal("50000.00"),
+            customer_name="Buyurtmali Kuryer",
+            customer_phone="+998901119988",
+            delivery_address="Toshkent shahri, Chilonzor",
+        )
+
+        self._authenticate(self.admin_user)
+        del_resp = self.client.delete(
+            reverse("admin-couriers-detail", args=[courier.id])
+        )
+        self.assertEqual(del_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(del_resp.data["demoted_to_customer"])
+
+        courier.refresh_from_db()
+        self.assertEqual(courier.role, UserRole.CUSTOMER)
+        self.assertFalse(hasattr(courier, "courier_profile"))
+        self.assertTrue(hasattr(courier, "customer_profile"))
+        self.assertEqual(Order.objects.filter(user=courier).count(), 1)

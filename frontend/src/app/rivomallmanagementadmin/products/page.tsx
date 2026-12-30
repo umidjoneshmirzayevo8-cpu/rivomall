@@ -1,12 +1,39 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Edit3, Layers, Package, Plus, Tag, Trash2, Upload } from "lucide-react";
+import {
+  Edit3,
+  Layers,
+  Loader2,
+  MapPin,
+  Package,
+  Phone,
+  Plus,
+  Search,
+  ShoppingBag,
+  Tag,
+  Trash2,
+  Truck,
+  Upload,
+  User as UserIcon,
+} from "lucide-react";
 import { apiRequest } from "@/lib/api";
-import { formatPrice } from "@/lib/format";
+import {
+  formatDateTime,
+  formatPrice,
+  PAYMENT_METHOD_LABEL,
+  PAYMENT_STATUS_LABEL,
+} from "@/lib/format";
 import { useToast } from "@/store/ToastContext";
 import { Modal } from "@/components/ui/Modal";
-import type { Brand, Category, PaginatedResponse, Product } from "@/types";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import type {
+  Brand,
+  Category,
+  PaginatedResponse,
+  Product,
+  ProductOrdersHistoryResponse,
+} from "@/types";
 
 export default function AdminProductsPage() {
   const { showToast } = useToast();
@@ -43,6 +70,12 @@ export default function AdminProductsPage() {
   const [brandModal, setBrandModal] = useState(false);
   const [editingBrand, setEditingBrand] = useState<Brand | null>(null);
   const [brandName, setBrandName] = useState("");
+
+  // Product orders history modal state
+  const [ordersModalProduct, setOrdersModalProduct] = useState<Product | null>(null);
+  const [ordersHistory, setOrdersHistory] = useState<ProductOrdersHistoryResponse | null>(null);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersSearch, setOrdersSearch] = useState("");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -226,6 +259,38 @@ export default function AdminProductsPage() {
     }
   };
 
+  const openProductOrders = async (p: Product) => {
+    setOrdersModalProduct(p);
+    setOrdersHistory(null);
+    setOrdersSearch("");
+    setOrdersLoading(true);
+    try {
+      const data = await apiRequest<ProductOrdersHistoryResponse>(
+        `/catalog/admin/products/${p.id}/orders/`
+      );
+      setOrdersHistory(data);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Buyurtmalar tarixi yuklanmadi",
+        "error"
+      );
+    } finally {
+      setOrdersLoading(false);
+    }
+  };
+
+  const filteredProductOrders = (ordersHistory?.orders || []).filter((ord) => {
+    const q = ordersSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      ord.order_number.toLowerCase().includes(q) ||
+      ord.customer_name.toLowerCase().includes(q) ||
+      ord.customer_phone.toLowerCase().includes(q) ||
+      ord.delivery_address.toLowerCase().includes(q) ||
+      (ord.account_telegram_username || "").toLowerCase().includes(q)
+    );
+  });
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -335,6 +400,14 @@ export default function AdminProductsPage() {
                     <p className="mt-0.5 text-xs font-extrabold text-zinc-900 dark:text-white">
                       {formatPrice(p.effective_price)}
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => openProductOrders(p)}
+                      className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-orange-500/35 bg-orange-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-orange-600 transition hover:bg-orange-500/20 dark:border-orange-400/35 dark:text-orange-300"
+                    >
+                      <ShoppingBag className="h-3 w-3" />
+                      {p.orders_count ?? 0} marta buyurtma
+                    </button>
                   </div>
                 </div>
                 <div className="flex shrink-0 gap-1">
@@ -366,6 +439,7 @@ export default function AdminProductsPage() {
                 <th className="py-3 pr-4">Kategoriya</th>
                 <th className="py-3 pr-4">Narx</th>
                 <th className="py-3 pr-4">Ombor</th>
+                <th className="py-3 pr-4">Buyurtmalar</th>
                 <th className="py-3 pr-4">Holat</th>
                 <th className="py-3 text-right">Amallar</th>
               </tr>
@@ -411,6 +485,26 @@ export default function AdminProductsPage() {
                     >
                       {p.stock_quantity} dona
                     </span>
+                  </td>
+                  <td className="py-3 pr-4">
+                    <button
+                      type="button"
+                      onClick={() => openProductOrders(p)}
+                      title="Buyurtma berganlar ro‘yxatini ko‘rish"
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                        (p.orders_count ?? 0) > 0
+                          ? "border-orange-500/40 bg-orange-500/15 text-orange-600 hover:border-orange-500/75 hover:bg-orange-500/25 dark:border-orange-400/35 dark:text-orange-300"
+                          : "border-zinc-200 bg-zinc-50 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                      }`}
+                    >
+                      <ShoppingBag className="h-3.5 w-3.5" />
+                      <span>{p.orders_count ?? 0} marta</span>
+                      {(p.ordered_quantity ?? 0) > 0 && (
+                        <span className="text-[10px] opacity-80">
+                          ({p.ordered_quantity} dona)
+                        </span>
+                      )}
+                    </button>
                   </td>
                   <td className="py-3 pr-4">
                     <span
@@ -719,6 +813,192 @@ export default function AdminProductsPage() {
             Saqlash
           </button>
         </form>
+      </Modal>
+
+      {/* Product Orders History Modal */}
+      <Modal
+        open={Boolean(ordersModalProduct)}
+        onClose={() => setOrdersModalProduct(null)}
+        title={
+          ordersModalProduct
+            ? `Buyurtmalar: ${ordersModalProduct.name}`
+            : "Buyurtmalar"
+        }
+        maxWidth="max-w-3xl"
+      >
+        {ordersLoading ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-12 text-sm text-zinc-500">
+            <Loader2 className="h-6 w-6 animate-spin text-orange-500" />
+            <span>Buyurtmalar yuklanmoqda...</span>
+          </div>
+        ) : !ordersHistory ? (
+          <p className="py-10 text-center text-sm text-zinc-500">
+            Ma’lumotlar yuklanmadi.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {/* Summary bar */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <div className="rounded-2xl bg-zinc-50 p-3 dark:bg-zinc-950">
+                <p className="text-[11px] font-semibold uppercase text-zinc-400">
+                  SKU
+                </p>
+                <p className="mt-0.5 font-mono text-sm font-bold">
+                  {ordersHistory.product.sku}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-zinc-50 p-3 dark:bg-zinc-950">
+                <p className="text-[11px] font-semibold uppercase text-zinc-400">
+                  Buyurtma berilgan
+                </p>
+                <p className="mt-0.5 text-sm font-extrabold text-orange-600 dark:text-orange-400">
+                  {ordersHistory.orders_count} marta
+                </p>
+              </div>
+              <div className="col-span-2 rounded-2xl bg-zinc-50 p-3 sm:col-span-1 dark:bg-zinc-950">
+                <p className="text-[11px] font-semibold uppercase text-zinc-400">
+                  Jami miqdor
+                </p>
+                <p className="mt-0.5 text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
+                  {ordersHistory.total_quantity} dona
+                </p>
+              </div>
+            </div>
+
+            {ordersHistory.orders.length > 0 && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+                <input
+                  type="search"
+                  value={ordersSearch}
+                  onChange={(e) => setOrdersSearch(e.target.value)}
+                  placeholder="Mijoz ismi, telefon, #buyurtma, manzil..."
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 py-2 pl-9 pr-3 text-sm dark:border-zinc-800 dark:bg-zinc-950"
+                />
+              </div>
+            )}
+
+            {filteredProductOrders.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-zinc-200 py-10 text-center dark:border-zinc-800">
+                <ShoppingBag className="mx-auto h-8 w-8 text-zinc-300" />
+                <p className="mt-2 text-sm text-zinc-500">
+                  {ordersHistory.orders.length === 0
+                    ? "Bu mahsulotga hali buyurtma berilmagan."
+                    : "Qidiruv bo‘yicha mos buyurtma topilmadi."}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredProductOrders.map((ord) => (
+                  <div
+                    key={`${ord.order_id}-${ord.quantity}`}
+                    className="rounded-2xl border border-zinc-200/80 bg-zinc-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/60"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-200/70 pb-3 dark:border-zinc-800">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-zinc-900 dark:text-white">
+                            #{ord.order_number}
+                          </span>
+                          <StatusBadge status={ord.status} />
+                        </div>
+                        <p className="mt-0.5 text-xs text-zinc-400">
+                          {formatDateTime(ord.created_at)}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-sm font-extrabold text-orange-600 dark:text-orange-400">
+                          {ord.quantity} dona × {formatPrice(ord.unit_price)}
+                        </p>
+                        <p className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                          Mahsulot jami: {formatPrice(ord.line_total)} • Chek:{" "}
+                          {formatPrice(ord.final_amount)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 grid gap-3 text-xs sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <p className="font-bold uppercase text-zinc-400">
+                          Mijoz ma’lumotlari
+                        </p>
+                        <p className="flex items-center gap-1.5 font-semibold text-zinc-900 dark:text-white">
+                          <UserIcon className="h-3.5 w-3.5 text-orange-500" />
+                          {ord.customer_name}
+                        </p>
+                        <a
+                          href={`tel:${ord.customer_phone}`}
+                          className="inline-flex items-center gap-1.5 font-medium text-orange-600 hover:underline dark:text-orange-400"
+                        >
+                          <Phone className="h-3.5 w-3.5" />
+                          {ord.customer_phone}
+                        </a>
+                        {ord.customer_phone_secondary && (
+                          <p className="text-zinc-500">
+                            Qo‘shimcha tel: {ord.customer_phone_secondary}
+                          </p>
+                        )}
+                        {(ord.account_telegram_username || ord.account_full_name) && (
+                          <p className="text-zinc-500">
+                            Akkaunt: {ord.account_full_name || "—"}{" "}
+                            {ord.account_telegram_username && (
+                              <span className="text-blue-500">
+                                (@{ord.account_telegram_username})
+                              </span>
+                            )}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <p className="font-bold uppercase text-zinc-400">
+                          Yetkazish va to‘lov
+                        </p>
+                        <p className="flex items-start gap-1.5 text-zinc-700 dark:text-zinc-300">
+                          <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-500" />
+                          <span>
+                            {ord.delivery_address}
+                            {ord.delivery_landmark
+                              ? ` (${ord.delivery_landmark})`
+                              : ""}
+                          </span>
+                        </p>
+                        {ord.delivery_latitude && ord.delivery_longitude && (
+                          <a
+                            href={`https://maps.google.com/?q=${ord.delivery_latitude},${ord.delivery_longitude}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                          >
+                            Google Maps da ko‘rish
+                          </a>
+                        )}
+                        <p className="text-zinc-500">
+                          To‘lov: {PAYMENT_METHOD_LABEL[ord.payment_method]} •{" "}
+                          {PAYMENT_STATUS_LABEL[ord.payment_status]}
+                        </p>
+                        <p className="flex items-center gap-1.5 text-zinc-500">
+                          <Truck className="h-3.5 w-3.5" />
+                          Kuryer:{" "}
+                          {ord.courier_name
+                            ? `${ord.courier_name}${
+                                ord.courier_phone ? ` (${ord.courier_phone})` : ""
+                              }`
+                            : "Biriktirilmagan"}
+                        </p>
+                        {ord.notes && (
+                          <p className="text-amber-600 dark:text-amber-400">
+                            Izoh: {ord.notes}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
     </div>
   );

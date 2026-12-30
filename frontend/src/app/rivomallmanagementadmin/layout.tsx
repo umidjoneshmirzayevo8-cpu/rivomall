@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
+  Headset,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -15,6 +16,7 @@ import {
   ShoppingCart,
   Store,
   Sun,
+  Target,
   Truck,
   Users,
   X,
@@ -26,10 +28,13 @@ import { useTheme } from "@/store/ThemeContext";
 const ADMIN_NAV = [
   { href: "/rivomallmanagementadmin", label: "Dashboard", icon: LayoutDashboard },
   { href: "/rivomallmanagementadmin/statistics", label: "Statistika", icon: BarChart3 },
+  { href: "/rivomallmanagementadmin/target-analytics", label: "Target Analitika", icon: Target },
+  { href: "/rivomallmanagementadmin/targetologs", label: "Targetologlar", icon: Users },
   { href: "/rivomallmanagementadmin/products", label: "Mahsulotlar", icon: Package },
   { href: "/rivomallmanagementadmin/orders", label: "Buyurtmalar", icon: ShoppingCart },
   { href: "/rivomallmanagementadmin/customers", label: "Mijozlar", icon: Users },
   { href: "/rivomallmanagementadmin/couriers", label: "Kuryerlar", icon: Truck },
+  { href: "/rivomallmanagementadmin/operators", label: "Operatorlar", icon: Headset },
   { href: "/rivomallmanagementadmin/settings", label: "Sozlamalar", icon: Settings },
 ];
 

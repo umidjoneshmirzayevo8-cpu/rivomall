@@ -27,6 +27,8 @@ Loyiha **Railway** da 3 ta servis sifatida ishlaydi:
    - `INITIAL_ADMIN_PASSWORD` = admin parolingiz (birinchi ishga tushganda bazada admin yaratadi)
    - `INITIAL_ADMIN_TELEGRAM_ID` = admin Telegram ID si
    - `MEDIA_ROOT` = `/app/media`
+   - `NEXT_PUBLIC_SITE_URL` = `https://<sizning-domeningiz>` (Google Search Console va OpenGraph uchun)
+   - `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` = `<GSC-tasdiqlash-kodi>` (Google Search Console dan olinadi)
 4. **Volume qo‘shish (rasmlar o‘chib ketmasligi uchun):**
    - Service → **Settings / Volumes → Add Volume** → Mount Path: `/app/media`.
 5. **Networking → Generate Domain** tugmasini bosing (masalan: `rivomall.up.railway.app`). Railway `RAILWAY_PUBLIC_DOMAIN` ni avtomatik uzatadi.
@@ -44,8 +46,22 @@ Loyiha **Railway** da 3 ta servis sifatida ishlaydi:
 
 ---
 
+## 4-qadam: Google Search Console ga ulash
+1. [Google Search Console](https://search.google.com/search-console) ga kiring va domeningizni qo‘shing.
+2. **HTML tag** usulini tanlang, `content="..."` qiymatini Railway Web servisdagi `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` o‘zgaruvchisiga qo‘ying va qayta deploy qiling.
+3. **Verify** tugmasini bosing.
+4. **Sitemaps** bo‘limiga `sitemap.xml` ni yuboring (`https://<domen>/sitemap.xml`).
+
+---
+
 ## Muhim URL lar (sayt ishga tushgandan so‘ng)
 - Do‘kon: `https://<domen>/`
+- Robots.txt: `https://<domen>/robots.txt`
+- Sitemap.xml: `https://<domen>/sitemap.xml`
 - Admin panelga kirish: `https://<domen>/rivomallmanagementadmin/gate/`
-- Kuryer paneliga kirish: `https://<domen>/delivermanagement/`
+- Admin Target Analitika: `https://<domen>/rivomallmanagementadmin/target-analytics/`
+- Admin Targetologlar: `https://<domen>/rivomallmanagementadmin/targetologs/`
+- Targetolog paneliga kirish: `https://<domen>/targetmanagement/`
+- Operator paneliga kirish: `https://<domen>/operatormanagement/`
+- Kuryer paneliga kirish: `https://<domen>/kuryermanagement/`
 - API Healthcheck: `https://<domen>/api/v1/health/`

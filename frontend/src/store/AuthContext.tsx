@@ -29,6 +29,8 @@ interface AuthContextValue {
   loading: boolean;
   isAuthenticated: boolean;
   isAdmin: boolean;
+  isOperator: boolean;
+  isTargetolog: boolean;
   isCourier: boolean;
   isCustomer: boolean;
   login: (payload: LoginPayload) => Promise<User>;
@@ -126,6 +128,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isAdmin = Boolean(
     user && (user.role === "ADMIN" || user.role === "SUPERADMIN")
   );
+  const isOperator = Boolean(user && user.role === "OPERATOR");
+  const isTargetolog = Boolean(user && user.role === "TARGETOLOG");
   const isCourier = Boolean(user && user.role === "COURIER");
   const isCustomer = Boolean(user && user.role === "CUSTOMER");
 
@@ -136,6 +140,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loading,
         isAuthenticated: Boolean(user),
         isAdmin,
+        isOperator,
+        isTargetolog,
         isCourier,
         isCustomer,
         login,

@@ -29,8 +29,9 @@ class StoreSetting(models.Model):
         max_digits=12, decimal_places=2, default=Decimal("25000.00")
     )
     free_delivery_threshold = models.DecimalField(
-        max_digits=14, decimal_places=2, default=Decimal("500000.00")
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
     )
+    region_delivery_fees = models.JSONField(default=dict, blank=True)
 
     cash_payment_enabled = models.BooleanField(default=True)
     card_payment_enabled = models.BooleanField(default=True)
@@ -51,12 +52,16 @@ class StoreSetting(models.Model):
         obj, _ = cls.objects.get_or_create(pk=1)
         return obj
 
-    def calculate_delivery_fee(self, subtotal: Decimal) -> Decimal:
-        if (
-            self.free_delivery_threshold > 0
-            and subtotal >= self.free_delivery_threshold
-        ):
-            return Decimal("0.00")
+    def calculate_delivery_fee(self, subtotal: Decimal, region: str = "") -> Decimal:
+        if region and isinstance(self.region_delivery_fees, dict):
+            raw_fee = self.region_delivery_fees.get(region)
+            if raw_fee is not None and str(raw_fee).strip() != "":
+                try:
+                    parsed = Decimal(str(raw_fee))
+                    if parsed >= Decimal("0.00"):
+                        return parsed.quantize(Decimal("0.01"))
+                except Exception:
+                    pass
         return self.delivery_base_fee
 
     def __str__(self) -> str:

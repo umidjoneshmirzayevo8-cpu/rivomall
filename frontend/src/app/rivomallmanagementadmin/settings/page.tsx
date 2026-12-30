@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Save, Settings } from "lucide-react";
+import { MapPin, Save, Settings } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import { UZBEKISTAN_REGION_NAMES } from "@/lib/regions";
 import { useToast } from "@/store/ToastContext";
 import type { StoreSetting } from "@/types";
 
@@ -35,7 +36,11 @@ export default function AdminSettingsPage() {
       fd.append("working_hours", form.working_hours);
       fd.append("telegram_support_username", form.telegram_support_username);
       fd.append("delivery_base_fee", String(form.delivery_base_fee));
-      fd.append("free_delivery_threshold", String(form.free_delivery_threshold));
+      fd.append("free_delivery_threshold", "0");
+      fd.append(
+        "region_delivery_fees",
+        JSON.stringify(form.region_delivery_fees || {})
+      );
       fd.append("cash_payment_enabled", String(form.cash_payment_enabled));
       fd.append("card_payment_enabled", String(form.card_payment_enabled));
       fd.append(
@@ -134,31 +139,59 @@ export default function AdminSettingsPage() {
               className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-950"
             />
           </div>
-          <div>
+          <div className="sm:col-span-2">
             <label className="mb-1 block text-xs font-semibold text-zinc-500">
-              Yetkazib berish narxi (so‘m)
+              Standart yetkazib berish narxi (so‘m)
             </label>
             <input
               type="number"
+              min={0}
               value={form.delivery_base_fee}
               onChange={(e) =>
                 setForm({ ...form, delivery_base_fee: e.target.value })
               }
               className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-950"
             />
+            <p className="mt-1 text-[11px] text-zinc-400">
+              Alohida narx kiritilmagan viloyatlar uchun shu standart narx qo‘llaniladi.
+            </p>
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-zinc-500">
-              Bepul yetkazib berish chegarasi (so‘m)
-            </label>
-            <input
-              type="number"
-              value={form.free_delivery_threshold}
-              onChange={(e) =>
-                setForm({ ...form, free_delivery_threshold: e.target.value })
-              }
-              className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-950"
-            />
+          <div className="sm:col-span-2 space-y-3 rounded-2xl border border-zinc-200/80 bg-zinc-50/60 p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <div className="flex items-center gap-2">
+              <MapPin className="h-4 w-4 text-orange-500" />
+              <h2 className="text-sm font-bold text-zinc-900 dark:text-white">
+                Viloyatlar bo‘yicha yetkazib berish narxlari (so‘m)
+              </h2>
+            </div>
+            <p className="text-xs text-zinc-500">
+              Har bir viloyat uchun alohida yetkazib berish narxini kiriting. Bo‘sh qoldirilsa, standart narx ishlatiladi.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {UZBEKISTAN_REGION_NAMES.map((region) => (
+                <div key={region}>
+                  <label className="mb-1 block text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
+                    {region}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1000"
+                    placeholder={String(form.delivery_base_fee || "0")}
+                    value={form.region_delivery_fees?.[region] ?? ""}
+                    onChange={(e) => {
+                      const nextFees = { ...(form.region_delivery_fees || {}) };
+                      if (e.target.value === "") {
+                        delete nextFees[region];
+                      } else {
+                        nextFees[region] = e.target.value;
+                      }
+                      setForm({ ...form, region_delivery_fees: nextFees });
+                    }}
+                    className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-900"
+                  />
+                </div>
+              ))}
+            </div>
           </div>
           <div>
             <label className="mb-1 block text-xs font-semibold text-zinc-500">
