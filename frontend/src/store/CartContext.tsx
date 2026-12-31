@@ -196,13 +196,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         0
       );
 
-  const freeDeliveryThreshold = isAuthenticated
-    ? Number(serverCart?.free_delivery_threshold || 500000)
-    : 500000;
+  const freeDeliveryThreshold = 0;
 
   const estimatedDeliveryFee = isAuthenticated
     ? Number(serverCart?.estimated_delivery_fee || 0)
-    : items.length === 0 || subtotal >= freeDeliveryThreshold
+    : items.length === 0
       ? 0
       : 25000;
 

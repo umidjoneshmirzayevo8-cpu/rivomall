@@ -68,7 +68,7 @@ class CartSerializer(serializers.ModelSerializer):
         return f"{self._setting().calculate_delivery_fee(obj.subtotal):.2f}"
 
     def get_free_delivery_threshold(self, obj: Cart) -> str:
-        return f"{self._setting().free_delivery_threshold:.2f}"
+        return "0.00"
 
     def get_estimated_total(self, obj: Cart) -> str:
         if obj.total_items == 0:

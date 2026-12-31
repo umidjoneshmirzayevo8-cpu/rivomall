@@ -302,10 +302,10 @@ export default function HomePage() {
                 Maxsus takliflar
               </div>
               <h2 className="mt-3 text-2xl font-bold sm:text-3xl">
-                500 000 so‘mdan yuqori xaridlarga yetkazib berish BEPUL!
+                Eng sara chegirmali mahsulotlar — qulay narxlarda!
               </h2>
               <p className="mt-2 text-sm text-zinc-300">
-                Chegirmali mahsulotlarni ko‘ring va tezkor yetkazib berish bilan buyurtma bering.
+                Chegirmali mahsulotlarni ko‘ring va O‘zbekiston bo‘ylab tezkor yetkazib berish bilan buyurtma bering.
               </p>
             </div>
             <Link

@@ -446,9 +446,7 @@ function CheckoutContent() {
             </div>
             <div className="flex justify-between text-zinc-500">
               <span>Yetkazib berish:</span>
-              <span>
-                {calcDelivery === 0 ? "Bepul" : formatPrice(calcDelivery)}
-              </span>
+              <span>{formatPrice(calcDelivery)}</span>
             </div>
             <div className="flex justify-between text-base font-extrabold text-zinc-900 pt-2 dark:text-white">
               <span>Jami to‘lov:</span>

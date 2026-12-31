@@ -145,11 +145,7 @@ export default function CartPage() {
             </div>
             <div className="flex justify-between text-zinc-600 dark:text-zinc-400">
               <span>Yetkazib berish:</span>
-              <span>
-                {estimatedDeliveryFee === 0
-                  ? "Bepul"
-                  : formatPrice(estimatedDeliveryFee)}
-              </span>
+              <span>{formatPrice(estimatedDeliveryFee)}</span>
             </div>
           </div>
 
