@@ -100,6 +100,11 @@ export default function OperatorCouriersPage() {
               </div>
 
               <div className="mt-3 flex flex-wrap gap-1.5 text-xs">
+                {c.assigned_region && (
+                  <span className="rounded-lg bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    📍 {c.assigned_region}
+                  </span>
+                )}
                 <span className="rounded-lg bg-zinc-100 px-2 py-0.5 dark:bg-zinc-800">
                   {VEHICLE_TYPE_LABEL[c.courier_profile?.vehicle_type || "CAR"]}
                 </span>

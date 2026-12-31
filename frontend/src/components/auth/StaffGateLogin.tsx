@@ -9,6 +9,7 @@ import {
   Loader2,
   LogIn,
   MessageCircle,
+  Target,
   Truck,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
@@ -16,7 +17,7 @@ import { useAuth } from "@/store/AuthContext";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import type { User } from "@/types";
 
-type StaffGateRole = "OPERATOR" | "COURIER";
+type StaffGateRole = "OPERATOR" | "COURIER" | "TARGETOLOG";
 type GateStep = "credentials" | "otp";
 
 interface StaffGateLoginProps {
@@ -29,7 +30,7 @@ interface StaffGateLoginProps {
   requestCodeEndpoint: string;
   verifyCodeEndpoint: string;
   redirectTo: string;
-  accent?: "indigo" | "emerald";
+  accent?: "indigo" | "emerald" | "pink";
 }
 
 export function StaffGateLogin({
@@ -62,20 +63,37 @@ export function StaffGateLogin({
     }
   }, [authLoading, isAuthenticated, user, role, redirectTo, router]);
 
-  const isEmerald = accent === "emerald";
-  const badgeTextCls = isEmerald ? "text-emerald-400" : "text-indigo-400";
-  const iconBoxCls = isEmerald
-    ? "bg-emerald-500/15 text-emerald-400"
-    : "bg-indigo-500/15 text-indigo-400";
-  const stepActiveCls = isEmerald
-    ? "bg-emerald-500 text-white"
-    : "bg-indigo-500 text-white";
-  const inputFocusCls = isEmerald
-    ? "focus:border-emerald-500"
-    : "focus:border-indigo-500";
-  const submitBtnCls = isEmerald
-    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400 hover:border-emerald-500/70 hover:bg-emerald-500/25"
-    : "border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:border-indigo-500/70 hover:bg-indigo-500/25";
+  const accentStyles = {
+    emerald: {
+      badge: "text-emerald-400",
+      iconBox: "bg-emerald-500/15 text-emerald-400",
+      stepActive: "bg-emerald-500 text-white",
+      inputFocus: "focus:border-emerald-500",
+      submitBtn:
+        "border-emerald-500/40 bg-emerald-500/15 text-emerald-400 hover:border-emerald-500/70 hover:bg-emerald-500/25",
+    },
+    pink: {
+      badge: "text-pink-400",
+      iconBox: "bg-pink-500/15 text-pink-400",
+      stepActive: "bg-pink-500 text-white",
+      inputFocus: "focus:border-pink-500",
+      submitBtn:
+        "border-pink-500/40 bg-pink-500/15 text-pink-300 hover:border-pink-500/70 hover:bg-pink-500/25",
+    },
+    indigo: {
+      badge: "text-indigo-400",
+      iconBox: "bg-indigo-500/15 text-indigo-400",
+      stepActive: "bg-indigo-500 text-white",
+      inputFocus: "focus:border-indigo-500",
+      submitBtn:
+        "border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:border-indigo-500/70 hover:bg-indigo-500/25",
+    },
+  }[accent];
+  const badgeTextCls = accentStyles.badge;
+  const iconBoxCls = accentStyles.iconBox;
+  const stepActiveCls = accentStyles.stepActive;
+  const inputFocusCls = accentStyles.inputFocus;
+  const submitBtnCls = accentStyles.submitBtn;
 
   const handleRequestCode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,7 +147,8 @@ export function StaffGateLogin({
     }
   };
 
-  const RoleIcon = role === "COURIER" ? Truck : Headset;
+  const RoleIcon =
+    role === "COURIER" ? Truck : role === "TARGETOLOG" ? Target : Headset;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-12">

@@ -308,6 +308,14 @@ def assign_courier_to_order(
     if not courier:
         raise ValidationError("Faol kuryer topilmadi.")
 
+    order_region = (order.delivery_region or "").strip()
+    courier_region = (courier.assigned_region or "").strip()
+    if order_region and courier_region and order_region != courier_region:
+        raise ValidationError(
+            f"Bu buyurtma «{order_region}» uchun. Tanlangan kuryer «{courier_region}» "
+            "viloyatiga biriktirilgan — boshqa viloyat kuryeriga biriktirib bo‘lmaydi."
+        )
+
     old_status = order.status
     order.courier = courier
     order.assigned_at = timezone.now()

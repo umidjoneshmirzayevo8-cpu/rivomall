@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { formatPrice, VEHICLE_TYPE_LABEL } from "@/lib/format";
+import { UZBEKISTAN_REGION_NAMES } from "@/lib/regions";
 import { useToast } from "@/store/ToastContext";
 import { Modal } from "@/components/ui/Modal";
 import type {
@@ -89,6 +90,7 @@ export default function AdminCouriersPage() {
   const [phone, setPhone] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [assignedRegion, setAssignedRegion] = useState("");
   const [vehicleType, setVehicleType] = useState<VehicleType>("CAR");
   const [vehicleNumber, setVehicleNumber] = useState("");
 
@@ -155,6 +157,7 @@ export default function AdminCouriersPage() {
     setPhone("");
     setUsername("");
     setPassword("");
+    setAssignedRegion("");
     setVehicleType("CAR");
     setVehicleNumber("");
     setModalOpen(true);
@@ -168,6 +171,7 @@ export default function AdminCouriersPage() {
     setPhone(c.phone_number || "");
     setUsername(c.username || "");
     setPassword("");
+    setAssignedRegion(c.assigned_region || "");
     setVehicleType(c.courier_profile?.vehicle_type || "CAR");
     setVehicleNumber(c.courier_profile?.vehicle_number || "");
     setModalOpen(true);
@@ -252,12 +256,17 @@ export default function AdminCouriersPage() {
   // ── Step 3: create or update ──────────────────────────────────────────────
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!assignedRegion) {
+      showToast("Iltimos, kuryer viloyatini tanlang", "error");
+      return;
+    }
     setBusy(true);
     try {
       if (editing) {
         const payload: Record<string, unknown> = {
           full_name: fullName,
           phone_number: phone,
+          assigned_region: assignedRegion,
           vehicle_type: vehicleType,
           vehicle_number: vehicleNumber,
         };
@@ -273,6 +282,7 @@ export default function AdminCouriersPage() {
           verification_token: verificationToken,
           full_name: fullName,
           phone_number: phone,
+          assigned_region: assignedRegion,
           password: password,
           vehicle_type: vehicleType,
           vehicle_number: vehicleNumber,
@@ -407,6 +417,15 @@ export default function AdminCouriersPage() {
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-1.5 text-xs">
+                  {c.assigned_region ? (
+                    <span className="rounded-lg bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                      📍 {c.assigned_region}
+                    </span>
+                  ) : (
+                    <span className="rounded-lg bg-amber-50 px-2 py-0.5 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                      Viloyat tanlanmagan
+                    </span>
+                  )}
                   <span className="rounded-lg bg-zinc-100 px-2 py-0.5 dark:bg-zinc-800">
                     {VEHICLE_TYPE_LABEL[c.courier_profile?.vehicle_type || "CAR"]}
                   </span>
@@ -690,6 +709,26 @@ export default function AdminCouriersPage() {
                 placeholder="Ism Familiya"
                 className={INPUT_CLS}
               />
+            </div>
+
+            <div>
+              <label className={LABEL_CLS}>Biriktirilgan viloyat *</label>
+              <select
+                required
+                value={assignedRegion}
+                onChange={(e) => setAssignedRegion(e.target.value)}
+                className={INPUT_CLS}
+              >
+                <option value="">Viloyatni tanlang...</option>
+                {UZBEKISTAN_REGION_NAMES.map((region) => (
+                  <option key={region} value={region}>
+                    {region}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] text-zinc-400">
+                Kuryerga faqat shu viloyatdan tushgan buyurtmalarni biriktirish mumkin
+              </p>
             </div>
 
             <div>

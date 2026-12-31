@@ -204,3 +204,105 @@ class RegionalOperatorRoutingTests(TestCase):
         self.assertIn(str(self.admin.telegram_id), notif_chats)
         self.assertIn(str(nam_op.telegram_id), notif_chats)
         self.assertNotIn(str(sam_op.telegram_id), notif_chats)
+
+    def test_courier_region_strict_assignment_and_filtering(self):
+        # 1. Admin creates Toshkent courier and Samarqand courier via API
+        c_tosh = self.admin_client.post(
+            "/api/v1/auth/admin/couriers/",
+            {
+                "full_name": "Toshkent Kuryer",
+                "phone_number": "+998906000001",
+                "username": "kuryer_tosh",
+                "password": "StrongPassword123!",
+                "assigned_region": "Toshkent shahri",
+                "vehicle_type": "CAR",
+            },
+            format="json",
+        )
+        self.assertEqual(c_tosh.status_code, 201)
+        self.assertEqual(c_tosh.data["assigned_region"], "Toshkent shahri")
+
+        c_sam = self.admin_client.post(
+            "/api/v1/auth/admin/couriers/",
+            {
+                "full_name": "Samarqand Kuryer",
+                "phone_number": "+998906000002",
+                "username": "kuryer_sam",
+                "password": "StrongPassword123!",
+                "assigned_region": "Samarqand viloyati",
+                "vehicle_type": "CAR",
+            },
+            format="json",
+        )
+        self.assertEqual(c_sam.status_code, 201)
+
+        # Missing assigned_region must be rejected
+        c_no_reg = self.admin_client.post(
+            "/api/v1/auth/admin/couriers/",
+            {
+                "full_name": "No Region Courier",
+                "phone_number": "+998906000003",
+                "username": "kuryer_noreg",
+                "password": "StrongPassword123!",
+                "vehicle_type": "CAR",
+            },
+            format="json",
+        )
+        self.assertEqual(c_no_reg.status_code, 400)
+
+        # 2. Create Toshkent order
+        with patch("apps.notifications.services.send_telegram_message", return_value=(True, "")) as mock_tg:
+            with self.captureOnCommitCallbacks(execute=True):
+                tosh_order = create_order_from_items(
+                    user=self.customer,
+                    items_payload=[{"product_id": self.product.id, "quantity": 1}],
+                    customer_name="Ali Toshkent",
+                    customer_phone="+998906100001",
+                    delivery_region="Toshkent shahri",
+                    delivery_address="Chilonzor 7",
+                )
+
+        # Telegram inline buttons must include Toshkent Kuryer and NOT Samarqand Kuryer
+        inline_texts = []
+        for call in mock_tg.call_args_list:
+            markup = call.kwargs.get("reply_markup")
+            if markup:
+                for row in markup.get("inline_keyboard", []):
+                    for btn in row:
+                        inline_texts.append(btn["text"])
+        self.assertTrue(any("Toshkent Kuryer" in t for t in inline_texts))
+        self.assertFalse(any("Samarqand Kuryer" in t for t in inline_texts))
+
+        # 3. Assigning Toshkent order to Samarqand courier MUST fail with 400
+        bad_assign = self.admin_client.post(
+            f"/api/v1/orders/admin/orders/{tosh_order.id}/assign-courier/",
+            {"courier_id": c_sam.data["id"]},
+            format="json",
+        )
+        self.assertEqual(bad_assign.status_code, 400)
+
+        # 4. Assigning Toshkent order to Toshkent courier MUST succeed
+        with patch("apps.notifications.services.send_telegram_message", return_value=(True, "")):
+            good_assign = self.admin_client.post(
+                f"/api/v1/orders/admin/orders/{tosh_order.id}/assign-courier/",
+                {"courier_id": c_tosh.data["id"]},
+                format="json",
+            )
+        self.assertEqual(good_assign.status_code, 200)
+        self.assertEqual(str(good_assign.data["courier"]), str(c_tosh.data["id"]))
+
+        # 5. Operator of Toshkent shahri sees ONLY Toshkent couriers
+        tosh_op = CustomUser.objects.create_user(
+            phone_number="+998906200001",
+            password="StrongPassword123!",
+            full_name="Toshkent Op",
+            role=UserRole.OPERATOR,
+            assigned_region="Toshkent shahri",
+        )
+        op_client = APIClient()
+        op_client.force_authenticate(user=tosh_op)
+        op_couriers = op_client.get("/api/v1/auth/admin/couriers/")
+        self.assertEqual(op_couriers.status_code, 200)
+        self.assertEqual(len(op_couriers.data["results"]), 1)
+        self.assertEqual(op_couriers.data["results"][0]["id"], c_tosh.data["id"])
+

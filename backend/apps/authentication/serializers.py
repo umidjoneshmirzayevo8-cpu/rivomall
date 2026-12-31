@@ -480,92 +480,41 @@ class _BaseAdminStaffCreateSerializer(serializers.Serializer):
             attrs["telegram_username"] = verified["telegram_username"]
 
         tg_id = attrs.get("telegram_id")
-        promote_user: CustomUser | None = None
-        if tg_id is not None:
-            existing_tg_user = CustomUser.objects.filter(telegram_id=tg_id).first()
-            if existing_tg_user is not None:
-                if existing_tg_user.role in (UserRole.ADMIN, UserRole.SUPERADMIN):
-                    raise serializers.ValidationError(
-                        {"telegram_id": "Ushbu Telegram hisob administratorga biriktirilgan."}
-                    )
-                if existing_tg_user.role == self.target_role:
-                    raise serializers.ValidationError(
-                        {"telegram_id": f"Ushbu Telegram hisob allaqachon {self.role_label} sifatida ro‘yxatdan o‘tgan."}
-                    )
-                if existing_tg_user.role in (UserRole.COURIER, UserRole.OPERATOR, UserRole.TARGETOLOG):
-                    other_labels = {
-                        UserRole.COURIER: "kuryer",
-                        UserRole.OPERATOR: "operator",
-                        UserRole.TARGETOLOG: "targetolog",
-                    }
-                    other = other_labels[existing_tg_user.role]
-                    raise serializers.ValidationError(
-                        {"telegram_id": f"Ushbu Telegram hisob allaqachon {other} sifatida ro‘yxatdan o‘tgan."}
-                    )
-                promote_user = existing_tg_user
+        if tg_id is not None and CustomUser.objects.filter(
+            telegram_id=tg_id, role=self.target_role
+        ).exists():
+            raise serializers.ValidationError(
+                {"telegram_id": f"Ushbu Telegram hisob allaqachon {self.role_label} sifatida ro‘yxatdan o‘tgan."}
+            )
 
-        exclude_id = promote_user.id if promote_user is not None else None
-        phone_qs = CustomUser.objects.filter(phone_number=attrs["phone_number"])
-        if exclude_id is not None:
-            phone_qs = phone_qs.exclude(id=exclude_id)
-        if phone_qs.exists():
+        if CustomUser.objects.filter(phone_number=attrs["phone_number"]).exists():
             raise serializers.ValidationError(
                 {"phone_number": "Ushbu telefon raqami allaqachon mavjud."}
             )
 
         username = attrs.get("username")
-        if username:
-            uname_qs = CustomUser.objects.filter(username__iexact=username)
-            if exclude_id is not None:
-                uname_qs = uname_qs.exclude(id=exclude_id)
-            if uname_qs.exists():
-                raise serializers.ValidationError(
-                    {"username": "Ushbu login allaqachon band."}
-                )
+        if username and CustomUser.objects.filter(username__iexact=username).exists():
+            raise serializers.ValidationError(
+                {"username": "Ushbu login allaqachon band."}
+            )
 
         email = attrs.get("email")
-        if email:
-            email_qs = CustomUser.objects.filter(email=email)
-            if exclude_id is not None:
-                email_qs = email_qs.exclude(id=exclude_id)
-            if email_qs.exists():
-                raise serializers.ValidationError(
-                    {"email": "Ushbu email allaqachon mavjud."}
-                )
+        if email and CustomUser.objects.filter(email=email).exists():
+            raise serializers.ValidationError(
+                {"email": "Ushbu email allaqachon mavjud."}
+            )
 
-        attrs["_promote_user"] = promote_user
         return attrs
 
     def _create_staff_user(self, validated_data: dict) -> CustomUser:
         verification_token = validated_data.pop("verification_token", None)
-        promote_user: CustomUser | None = validated_data.pop("_promote_user", None)
         password = validated_data.pop("password")
 
-        if promote_user is not None:
-            for field in (
-                "username",
-                "phone_number",
-                "full_name",
-                "email",
-                "telegram_id",
-                "telegram_username",
-                "assigned_region",
-                "assigned_campaigns",
-                "commission_percent",
-                "is_active",
-            ):
-                if field in validated_data:
-                    setattr(promote_user, field, validated_data[field])
-            promote_user.role = self.target_role
-            promote_user.set_password(password)
-            promote_user.save()
-            user = promote_user
-        else:
-            user = CustomUser.objects.create_user(
-                role=self.target_role,
-                password=password,
-                **validated_data,
-            )
+        user = CustomUser.objects.create_user(
+            role=self.target_role,
+            password=password,
+            **validated_data,
+        )
 
         if verification_token is not None:
             cache.delete(self.verified_key_fn(str(verification_token)))
@@ -595,14 +544,17 @@ class _BaseAdminStaffCreateSerializer(serializers.Serializer):
 
 
 class AdminCourierCreateSerializer(_BaseAdminStaffCreateSerializer):
-    """Admin serializer to onboard a new courier."""
+    """Admin serializer to onboard a new courier assigned to a specific region."""
 
     target_role = UserRole.COURIER
     role_label = "kuryer"
     welcome_title = "🎉 <b>RivoMall — Kuryer akkauntingiz yaratildi!</b>"
-    welcome_body = "Endi /kuryermanagement/ sahifasi orqali kirib o‘zingizga biriktirilgan buyurtmalarni boshqarishingiz mumkin."
+    welcome_body = "Endi /kuryermanagement/ sahifasi orqali kirib o‘z viloyatingizga tegishli buyurtmalarni boshqarishingiz mumkin."
     verified_key_fn = staticmethod(courier_verified_key)
 
+    assigned_region = serializers.CharField(
+        max_length=100, required=True, allow_blank=False
+    )
     vehicle_type = serializers.ChoiceField(
         choices=CourierProfile.VehicleType.choices,
         default=CourierProfile.VehicleType.CAR,
@@ -611,6 +563,14 @@ class AdminCourierCreateSerializer(_BaseAdminStaffCreateSerializer):
         max_length=30, required=False, allow_blank=True, default=""
     )
     is_available = serializers.BooleanField(default=True)
+
+    def validate_assigned_region(self, value: str) -> str:
+        canonical = normalize_canonical_region(value)
+        if not canonical:
+            raise serializers.ValidationError(
+                "Iltimos, ro‘yxatdan kuryer viloyatini to‘g‘ri tanlang."
+            )
+        return canonical
 
     @transaction.atomic
     def create(self, validated_data: dict) -> CustomUser:
@@ -702,7 +662,9 @@ class _BaseAdminStaffUpdateSerializer(serializers.Serializer):
         user = self.instance
         if (
             value is not None
-            and CustomUser.objects.filter(telegram_id=value).exclude(id=user.id).exists()
+            and CustomUser.objects.filter(telegram_id=value, role=user.role)
+            .exclude(id=user.id)
+            .exists()
         ):
             raise serializers.ValidationError("Ushbu Telegram ID allaqachon biriktirilgan.")
         return value
@@ -722,8 +684,11 @@ class _BaseAdminStaffUpdateSerializer(serializers.Serializer):
 
 
 class AdminCourierUpdateSerializer(_BaseAdminStaffUpdateSerializer):
-    """Admin serializer to edit courier info, status, and credentials."""
+    """Admin serializer to edit courier info, region, status, and credentials."""
 
+    assigned_region = serializers.CharField(
+        max_length=100, required=False, allow_blank=False
+    )
     vehicle_type = serializers.ChoiceField(
         choices=CourierProfile.VehicleType.choices, required=False
     )
@@ -731,6 +696,14 @@ class AdminCourierUpdateSerializer(_BaseAdminStaffUpdateSerializer):
         max_length=30, required=False, allow_blank=True
     )
     is_available = serializers.BooleanField(required=False)
+
+    def validate_assigned_region(self, value: str) -> str:
+        canonical = normalize_canonical_region(value)
+        if not canonical:
+            raise serializers.ValidationError(
+                "Iltimos, ro‘yxatdan kuryer viloyatini to‘g‘ri tanlang."
+            )
+        return canonical
 
     @transaction.atomic
     def update(self, instance: CustomUser, validated_data: dict) -> CustomUser:

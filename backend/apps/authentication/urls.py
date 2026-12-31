@@ -24,6 +24,8 @@ from .staff_gate import (
     CourierGateVerifyCodeView,
     OperatorGateRequestCodeView,
     OperatorGateVerifyCodeView,
+    TargetologGateRequestCodeView,
+    TargetologGateVerifyCodeView,
 )
 from .telegram_register import (
     BotContactSyncView,
@@ -61,6 +63,8 @@ urlpatterns = [
     path("login/", LoginView.as_view(), name="auth-login"),
     path("operator-gate/request-code/", OperatorGateRequestCodeView.as_view(), name="auth-operator-gate-request"),
     path("operator-gate/verify-code/", OperatorGateVerifyCodeView.as_view(), name="auth-operator-gate-verify"),
+    path("target-gate/request-code/", TargetologGateRequestCodeView.as_view(), name="auth-target-gate-request"),
+    path("target-gate/verify-code/", TargetologGateVerifyCodeView.as_view(), name="auth-target-gate-verify"),
     path("target-gate/login/", TargetologLoginView.as_view(), name="auth-target-gate-login"),
     path("courier-gate/request-code/", CourierGateRequestCodeView.as_view(), name="auth-courier-gate-request"),
     path("courier-gate/verify-code/", CourierGateVerifyCodeView.as_view(), name="auth-courier-gate-verify"),

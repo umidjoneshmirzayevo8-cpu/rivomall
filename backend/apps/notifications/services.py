@@ -139,10 +139,19 @@ def notify_new_order(order) -> None:
         f"\U0001f4b0 <b>Jami summa: {order.final_amount:,.0f} so\u02bcm</b>"
     )
 
-    couriers = CustomUser.objects.filter(
+    order_region = (getattr(order, "delivery_region", "") or "").strip()
+    couriers_qs = CustomUser.objects.filter(
         role=UserRole.COURIER,
         is_active=True,
-    ).order_by("full_name")
+    )
+    if order_region:
+        # Show only couriers assigned to this order's region (or legacy unassigned couriers only when no regional couriers exist? No: strictly match!)
+        regional_qs = couriers_qs.filter(assigned_region=order_region)
+        if regional_qs.exists():
+            couriers_qs = regional_qs
+        else:
+            couriers_qs = couriers_qs.filter(assigned_region="")
+    couriers = couriers_qs.order_by("full_name")
     keyboard: list[list[dict]] = [
         [
             {

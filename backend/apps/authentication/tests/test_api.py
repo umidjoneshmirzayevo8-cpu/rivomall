@@ -117,6 +117,7 @@ class AuthAndPermissionsAPITests(APITestCase):
                 "phone_number": "911234567",
                 "full_name": "Jasur Kuryer",
                 "password": "CourierPassword123!",
+                "assigned_region": "Toshkent shahri",
                 "vehicle_type": "MOTORCYCLE",
                 "vehicle_number": "01A777AA",
             },
@@ -302,6 +303,7 @@ class AuthAndPermissionsAPITests(APITestCase):
                         "full_name": "Temur Aliyev",
                         "phone_number": "909998877",
                         "password": "CourierPassword123!",
+                        "assigned_region": "Toshkent shahri",
                         "vehicle_type": "CAR",
                         "vehicle_number": "01K123AA",
                     },
@@ -362,9 +364,7 @@ class AuthAndPermissionsAPITests(APITestCase):
             format="json",
         )
         self.assertEqual(verify_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(
-            verify_resp.data["existing_user"]["phone_number"], "+998901112244"
-        )
+        self.assertIsNone(verify_resp.data["existing_user"])
         verification_token = verify_resp.data["verification_token"]
 
         with patch(
@@ -378,8 +378,9 @@ class AuthAndPermissionsAPITests(APITestCase):
                         "verification_token": verification_token,
                         "username": "sardor_kuryer",
                         "full_name": "Sardor Kuryer",
-                        "phone_number": "+998901112244",
+                        "phone_number": "+998901112299",
                         "password": "CourierPassword123!",
+                        "assigned_region": "Toshkent shahri",
                         "vehicle_type": "CAR",
                         "vehicle_number": "01S555SS",
                     },
@@ -387,9 +388,13 @@ class AuthAndPermissionsAPITests(APITestCase):
                 )
         self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
         customer.refresh_from_db()
-        self.assertEqual(customer.role, UserRole.COURIER)
-        self.assertEqual(customer.username, "sardor_kuryer")
-        self.assertEqual(customer.courier_profile.vehicle_number, "01S555SS")
+        # Original CUSTOMER account stays intact while a separate COURIER row is created
+        self.assertEqual(customer.role, UserRole.CUSTOMER)
+        courier = CustomUser.objects.get(id=create_resp.data["id"])
+        self.assertEqual(courier.role, UserRole.COURIER)
+        self.assertEqual(courier.telegram_id, customer.telegram_id)
+        self.assertEqual(courier.username, "sardor_kuryer")
+        self.assertEqual(courier.courier_profile.vehicle_number, "01S555SS")
 
         # Duplicate send-code should now fail since user is already a courier
         dup_resp = self.client.post(

@@ -241,3 +241,123 @@ class TargetologPanelTests(TestCase):
             self.assertEqual(s3.data["telegram_username"], "target_otp_user")
             self.assertEqual(len(sent_messages), 2)
 
+    def test_targetolog_2fa_login_gate_and_multi_role_same_telegram(self):
+        import re
+
+        shared_tg_id = 888999000
+        TelegramContact.objects.create(
+            telegram_id=shared_tg_id,
+            telegram_username="multi_role_user",
+            full_name="Multi Role Person",
+        )
+        sent_messages = []
+
+        def fake_send(chat_id, text, reply_markup=None):
+            sent_messages.append((chat_id, text))
+            return True, ""
+
+        def onboard_role(send_url, verify_url, create_url, extra_payload):
+            sent_messages.clear()
+            s1 = self.admin_client.post(
+                send_url, {"telegram_username": "@multi_role_user"}, format="json"
+            )
+            self.assertEqual(s1.status_code, 200, s1.data)
+            code = re.search(r"<code>(\d{6})</code>", sent_messages[0][1]).group(1)
+            s2 = self.admin_client.post(
+                verify_url,
+                {"challenge_id": s1.data["challenge_id"], "code": code},
+                format="json",
+            )
+            self.assertEqual(s2.status_code, 200, s2.data)
+            with self.captureOnCommitCallbacks(execute=True):
+                s3 = self.admin_client.post(
+                    create_url,
+                    {"verification_token": s2.data["verification_token"], **extra_payload},
+                    format="json",
+                )
+            self.assertEqual(s3.status_code, 201, s3.data)
+            return s3.data
+
+        with patch("apps.authentication.courier_onboarding.send_telegram_message", side_effect=fake_send), \
+             patch("apps.authentication.serializers.send_telegram_message", side_effect=fake_send), \
+             patch("apps.authentication.staff_gate.send_telegram_message", side_effect=fake_send):
+            # 1. Create Courier, Operator, AND Targetolog for the SAME Telegram account
+            courier = onboard_role(
+                "/api/v1/auth/admin/couriers/send-code/",
+                "/api/v1/auth/admin/couriers/verify-code/",
+                "/api/v1/auth/admin/couriers/",
+                {
+                    "full_name": "Multi Courier",
+                    "phone_number": "+998901110001",
+                    "username": "multi_courier",
+                    "password": "StrongPassword123!",
+                    "assigned_region": "Toshkent shahri",
+                },
+            )
+            operator = onboard_role(
+                "/api/v1/auth/admin/operators/send-code/",
+                "/api/v1/auth/admin/operators/verify-code/",
+                "/api/v1/auth/admin/operators/",
+                {
+                    "full_name": "Multi Operator",
+                    "phone_number": "+998901110002",
+                    "username": "multi_operator",
+                    "password": "StrongPassword123!",
+                    "assigned_region": "Samarqand viloyati",
+                },
+            )
+            targetolog = onboard_role(
+                "/api/v1/auth/admin/targetologs/send-code/",
+                "/api/v1/auth/admin/targetologs/verify-code/",
+                "/api/v1/auth/admin/targetologs/",
+                {
+                    "full_name": "Multi Targetolog",
+                    "phone_number": "+998901110003",
+                    "username": "multi_target",
+                    "password": "StrongPassword123!",
+                    "commission_percent": "5.00",
+                },
+            )
+            self.assertEqual(courier["telegram_id"], shared_tg_id)
+            self.assertEqual(operator["telegram_id"], shared_tg_id)
+            self.assertEqual(targetolog["telegram_id"], shared_tg_id)
+
+            # Duplicate same role for same Telegram must still be rejected
+            dup = self.admin_client.post(
+                "/api/v1/auth/admin/targetologs/send-code/",
+                {"telegram_username": "@multi_role_user"},
+                format="json",
+            )
+            self.assertEqual(dup.status_code, 400)
+
+            # 2. Targetolog 2-step Telegram OTP login gate
+            anon = APIClient()
+            sent_messages.clear()
+            req = anon.post(
+                "/api/v1/auth/target-gate/request-code/",
+                {"login": "multi_target", "password": "StrongPassword123!"},
+                format="json",
+            )
+            self.assertEqual(req.status_code, 200, req.data)
+            self.assertEqual(len(sent_messages), 1)
+            self.assertEqual(sent_messages[0][0], shared_tg_id)
+            otp = re.search(r"<code>(\d{6})</code>", sent_messages[0][1]).group(1)
+
+            ver = anon.post(
+                "/api/v1/auth/target-gate/verify-code/",
+                {"challenge_id": req.data["challenge_id"], "code": otp},
+                format="json",
+            )
+            self.assertEqual(ver.status_code, 200, ver.data)
+            self.assertEqual(ver.data["user"]["role"], UserRole.TARGETOLOG)
+            self.assertIn("access", ver.data)
+            self.assertIn("refresh", ver.data)
+
+            # 3. Wrong role rejected by target-gate
+            bad_role = anon.post(
+                "/api/v1/auth/target-gate/request-code/",
+                {"login": "multi_courier", "password": "StrongPassword123!"},
+                format="json",
+            )
+            self.assertEqual(bad_role.status_code, 403)
+

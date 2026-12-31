@@ -75,7 +75,9 @@ export default function CourierLayout({
                 {user?.full_name}
               </span>
               <span className="block text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                Kuryer Kabineti
+                {user?.assigned_region
+                  ? `Kuryer • ${user.assigned_region}`
+                  : "Kuryer Kabineti"}
               </span>
             </div>
           </Link>

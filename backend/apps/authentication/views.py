@@ -347,12 +347,13 @@ class AdminCourierViewSet(_BaseAdminStaffViewSet):
 
     create_serializer_class = AdminCourierCreateSerializer
     update_serializer_class = AdminCourierUpdateSerializer
-    filterset_fields = ("is_active", "courier_profile__is_available")
+    filterset_fields = ("is_active", "assigned_region", "courier_profile__is_available")
     search_fields = (
         "username",
         "full_name",
         "phone_number",
         "telegram_username",
+        "assigned_region",
         "courier_profile__vehicle_number",
     )
     ordering_fields = ("date_joined", "full_name")
@@ -363,11 +364,18 @@ class AdminCourierViewSet(_BaseAdminStaffViewSet):
         return [IsAdminRole()]
 
     def get_queryset(self):
-        return (
+        qs = (
             CustomUser.objects.filter(role=UserRole.COURIER)
             .select_related("courier_profile")
             .order_by("-date_joined")
         )
+        user = self.request.user
+        if user and user.is_authenticated and user.is_operator and not user.is_admin_role:
+            region = (user.assigned_region or "").strip()
+            if region:
+                return qs.filter(assigned_region=region)
+            return qs.none()
+        return qs
 
 
 @extend_schema(tags=["Admin - Operators"])

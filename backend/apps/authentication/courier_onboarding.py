@@ -79,37 +79,18 @@ class BaseStaffSendCodeView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        existing_user = CustomUser.objects.filter(telegram_id=tg_id).first()
-        if existing_user is not None:
-            if existing_user.role in (UserRole.ADMIN, UserRole.SUPERADMIN):
-                return Response(
-                    {"detail": f"@{username} Telegram hisobi administratorga biriktirilgan."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if existing_user.role == self.target_role:
-                return Response(
-                    {
-                        "detail": (
-                            f"@{username} Telegram hisobi allaqachon {self.role_title_uz} sifatida ro‘yxatdan o‘tgan."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if existing_user.role in (UserRole.COURIER, UserRole.OPERATOR, UserRole.TARGETOLOG):
-                other_labels = {
-                    UserRole.COURIER: "kuryer",
-                    UserRole.OPERATOR: "operator",
-                    UserRole.TARGETOLOG: "targetolog",
-                }
-                other_label = other_labels[existing_user.role]
-                return Response(
-                    {
-                        "detail": (
-                            f"@{username} Telegram hisobi allaqachon {other_label} sifatida ro‘yxatdan o‘tgan."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+        existing_same_role = CustomUser.objects.filter(
+            telegram_id=tg_id, role=self.target_role
+        ).first()
+        if existing_same_role is not None:
+            return Response(
+                {
+                    "detail": (
+                        f"@{username} Telegram hisobi allaqachon {self.role_title_uz} sifatida ro‘yxatdan o‘tgan."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         code = f"{secrets.randbelow(900000) + 100000}"
         message = (
@@ -204,24 +185,12 @@ class BaseStaffVerifyCodeView(APIView):
             },
             timeout=COURIER_VERIFIED_TTL,
         )
-        existing_customer = CustomUser.objects.filter(
-            telegram_id=entry["telegram_id"], role=UserRole.CUSTOMER
-        ).first()
-        existing_user_data = (
-            {
-                "full_name": existing_customer.full_name,
-                "phone_number": existing_customer.phone_number or "",
-                "username": existing_customer.username or "",
-            }
-            if existing_customer
-            else None
-        )
         return Response(
             {
                 "verification_token": verification_token,
                 "telegram_id": entry["telegram_id"],
                 "telegram_username": entry["telegram_username"],
-                "existing_user": existing_user_data,
+                "existing_user": None,
                 "expires_in": COURIER_VERIFIED_TTL,
                 "detail": f"{self.role_title_uz.capitalize()} Telegram hisobi tasdiqlandi. Endi ma’lumotlarni kiriting.",
             },

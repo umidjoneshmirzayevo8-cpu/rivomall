@@ -466,11 +466,19 @@ export default function AdminOrdersPage() {
                   className="flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-950"
                 >
                   <option value="">Kuryer tanlang...</option>
-                  {couriers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.full_name} ({c.phone_number})
-                    </option>
-                  ))}
+                  {couriers
+                    .filter((c) => {
+                      const ordReg = (selectedOrder.delivery_region || "").trim();
+                      const cReg = (c.assigned_region || "").trim();
+                      if (!ordReg || !cReg) return true;
+                      return cReg === ordReg;
+                    })
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.full_name} ({c.phone_number})
+                        {c.assigned_region ? ` — ${c.assigned_region}` : ""}
+                      </option>
+                    ))}
                 </select>
                 <button
                   type="button"

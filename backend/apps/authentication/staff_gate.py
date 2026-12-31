@@ -241,3 +241,32 @@ class CourierGateVerifyCodeView(BaseStaffGateVerifyCodeView):
     """Verify courier Telegram OTP and return JWT session."""
 
     target_role = UserRole.COURIER
+
+
+@extend_schema(
+    tags=["Authentication"],
+    summary="Targetolog Step 1: validate credentials & send Telegram OTP",
+    request=StaffGateCredentialsSerializer,
+    responses={200: OpenApiResponse(description="OTP sent to targetolog Telegram")},
+)
+class TargetologGateRequestCodeView(BaseStaffGateRequestCodeView):
+    """Authenticate targetolog credentials and send 6-digit OTP to their Telegram."""
+
+    target_role = UserRole.TARGETOLOG
+    panel_title = "RivoMall Targetolog Paneli"
+    role_mismatch_detail = (
+        "Ushbu hisob targetolog sifatida ro‘yxatdan o‘tmagan. "
+        "Faqat targetolog login va paroli qabul qilinadi."
+    )
+
+
+@extend_schema(
+    tags=["Authentication"],
+    summary="Targetolog Step 2: verify Telegram OTP & issue JWT",
+    request=StaffGateVerifyCodeSerializer,
+    responses={200: OpenApiResponse(description="JWT tokens and targetolog user")},
+)
+class TargetologGateVerifyCodeView(BaseStaffGateVerifyCodeView):
+    """Verify targetolog Telegram OTP and return JWT session."""
+
+    target_role = UserRole.TARGETOLOG
