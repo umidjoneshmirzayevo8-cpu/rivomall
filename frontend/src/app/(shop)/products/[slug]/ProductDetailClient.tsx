@@ -44,6 +44,7 @@ export function ProductDetailClient() {
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [qty, setQty] = useState(1);
   const [loading, setLoading] = useState(true);
+  const touchStartX = useRef<number | null>(null);
 
   useEffect(() => {
     setSlug(resolveSlug(params?.slug));
@@ -98,7 +99,6 @@ export function ProductDetailClient() {
   }
 
   const gallery = product.images || [];
-  const touchStartX = useRef<number | null>(null);
   const currentImgIndex = Math.max(
     0,
     gallery.findIndex((g) => g.image === selectedImage)
