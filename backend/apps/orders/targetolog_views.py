@@ -165,10 +165,15 @@ def _compute_targetolog_metrics(
         is_delivered = order.status == OrderStatus.DELIVERED
         is_in_progress = order.status in IN_PROGRESS_STATUSES
 
+        product_base_amount = max(
+            Decimal("0.00"),
+            Decimal(str(order.total_products_amount or "0.00"))
+            - Decimal(str(order.discount_amount or "0.00")),
+        )
         order_comm = (
             Decimal("0.00")
             if is_cancelled
-            else _compute_commission(order.final_amount, commission_pct)
+            else _compute_commission(product_base_amount, commission_pct)
         )
 
         d_bucket["orders_count"] += 1

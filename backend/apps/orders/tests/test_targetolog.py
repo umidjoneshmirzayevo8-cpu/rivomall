@@ -361,3 +361,53 @@ class TargetologPanelTests(TestCase):
             )
             self.assertEqual(bad_role.status_code, 403)
 
+    def test_targetolog_commission_excludes_delivery_fee(self):
+        StoreSetting.objects.update_or_create(
+            id=1,
+            defaults={
+                "is_store_open": True,
+                "cash_payment_enabled": True,
+                "card_payment_enabled": True,
+                "delivery_base_fee": Decimal("35000.00"),
+                "free_delivery_threshold": Decimal("0.00"),
+                "region_delivery_fees": {"Toshkent shahri": "35000"},
+            },
+        )
+        target_res = self.admin_client.post(
+            "/api/v1/auth/admin/targetologs/",
+            {
+                "full_name": "Commission Target",
+                "phone_number": "+998908770001",
+                "username": "comm_target",
+                "password": "StrongPassword123!",
+                "commission_percent": "10.00",
+            },
+            format="json",
+        )
+        self.assertEqual(target_res.status_code, 201)
+        target_user = CustomUser.objects.get(id=target_res.data["id"])
+        target_client = APIClient()
+        target_client.force_authenticate(user=target_user)
+
+        with patch("apps.notifications.services.send_telegram_message", return_value=(True, "")):
+            # Product: 200,000; Delivery fee: 35,000; Total final_amount: 235,000
+            order = create_order_from_items(
+                user=self.customer,
+                items_payload=[{"product_id": self.led.id, "quantity": 1}],
+                customer_name="Ali",
+                customer_phone="+998908770002",
+                delivery_region="Toshkent shahri",
+                delivery_address="Chilonzor 1",
+                utm_source="instagram",
+                utm_campaign="rivomall",
+            )
+        self.assertEqual(order.total_products_amount, Decimal("200000.00"))
+        self.assertEqual(order.delivery_fee, Decimal("35000.00"))
+        self.assertEqual(order.final_amount, Decimal("235000.00"))
+
+        dash = target_client.get("/api/v1/orders/targetolog/dashboard/?preset=today")
+        self.assertEqual(dash.status_code, 200)
+        # 10% of 200,000 (product only) = 20,000.00 (NOT 23,500.00!)
+        self.assertEqual(Decimal(dash.data["summary"]["commission_earned"]), Decimal("20000.00"))
+        self.assertEqual(Decimal(dash.data["orders"][0]["commission_amount"]), Decimal("20000.00"))
+
