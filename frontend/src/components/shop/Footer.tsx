@@ -82,6 +82,11 @@ export function Footer() {
                 </Link>
               </li>
               <li>
+                <Link href="/privacy" className="hover:text-orange-600">
+                  Maxfiylik siyosati
+                </Link>
+              </li>
+              <li>
                 <Link href="/kuryermanagement" className="hover:text-orange-600">
                   Kuryerlar bo‘limi
                 </Link>

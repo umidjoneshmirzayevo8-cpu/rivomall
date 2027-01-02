@@ -4,7 +4,9 @@ import json
 
 from rest_framework import serializers
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from apps.common.serializers import MultipartSafeModelSerializer
+from apps.common.validators import validate_uploaded_image
 
 from .models import StoreSetting
 
@@ -34,6 +36,14 @@ class PublicStoreSettingSerializer(serializers.ModelSerializer):
 
 class AdminStoreSettingSerializer(MultipartSafeModelSerializer):
     """Full settings serializer for Admin Dashboard."""
+
+    def validate_store_logo(self, value):
+        if value:
+            try:
+                validate_uploaded_image(value)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError(exc.messages) from exc
+        return value
 
     def validate_region_delivery_fees(self, value):
         if value in (None, ""):

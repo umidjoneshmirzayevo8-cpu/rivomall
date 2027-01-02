@@ -1,8 +1,19 @@
 """Serializers for catalog categories, brands, products, and multi-image uploads."""
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers
 
 from apps.common.serializers import MultipartSafeModelSerializer
+from apps.common.validators import validate_uploaded_image
+
+
+def _validate_image_or_raise(file_obj):
+    if file_obj:
+        try:
+            validate_uploaded_image(file_obj)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+    return file_obj
 
 from .models import Brand, Category, Product, ProductImage
 
@@ -24,6 +35,9 @@ class BrandSerializer(MultipartSafeModelSerializer):
         )
         read_only_fields = ("id", "created_at", "updated_at")
         extra_kwargs = {"slug": {"required": False}}
+
+    def validate_logo(self, value):
+        return _validate_image_or_raise(value)
 
 
 class CategoryChildSerializer(serializers.ModelSerializer):
@@ -67,6 +81,9 @@ class CategorySerializer(MultipartSafeModelSerializer):
         return CategoryChildSerializer(
             children_qs, many=True, context=self.context
         ).data
+
+    def validate_image(self, value):
+        return _validate_image_or_raise(value)
 
     def validate_parent(self, value: Category | None) -> Category | None:
         if self.instance and value and value.pk == self.instance.pk:
@@ -214,6 +231,11 @@ class AdminProductWriteSerializer(MultipartSafeModelSerializer):
             "sku": {"required": False, "allow_blank": True},
         }
 
+    def validate_uploaded_images(self, value):
+        for img_file in value:
+            _validate_image_or_raise(img_file)
+        return value
+
     def validate(self, attrs: dict) -> dict:
         price = attrs.get("price", getattr(self.instance, "price", None))
         discount_price = attrs.get(
@@ -272,3 +294,8 @@ class MultiProductImageUploadSerializer(serializers.Serializer):
         allow_empty=False,
     )
     set_first_as_primary = serializers.BooleanField(default=False)
+
+    def validate_images(self, value):
+        for img_file in value:
+            _validate_image_or_raise(img_file)
+        return value

@@ -302,6 +302,10 @@ class AdminCouriersFinanceSummaryView(APIView):
     )
     def get(self, request):
         couriers = CustomUser.objects.filter(role=UserRole.COURIER).order_by("full_name")
+        user = request.user
+        if user and user.is_authenticated and user.is_operator and not user.is_admin_role:
+            region = (user.assigned_region or "").strip()
+            couriers = couriers.filter(assigned_region=region) if region else couriers.none()
         summaries = [calculate_courier_finance(c) for c in couriers]
         return Response({"results": summaries})
 
@@ -320,6 +324,11 @@ class AdminCourierFinanceDetailView(APIView):
         courier = CustomUser.objects.filter(pk=courier_id, role=UserRole.COURIER).first()
         if not courier:
             raise NotFound("Kuryer topilmadi.")
+        user = request.user
+        if user and user.is_authenticated and user.is_operator and not user.is_admin_role:
+            region = (user.assigned_region or "").strip()
+            if not region or courier.assigned_region != region:
+                raise PermissionDenied("Faqat o‘z viloyatingiz kuryerlarini ko‘rishingiz mumkin.")
         finance = calculate_courier_finance(courier)
         payments = CourierPayment.objects.filter(courier=courier).select_related(
             "courier", "recorded_by"
@@ -354,6 +363,16 @@ class AdminRecordCourierPaymentView(APIView):
     def post(self, request):
         serializer = CourierPaymentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        target_courier = CustomUser.objects.filter(
+            pk=serializer.validated_data["courier_id"], role=UserRole.COURIER
+        ).first()
+        if not target_courier:
+            raise NotFound("Kuryer topilmadi.")
+        user = request.user
+        if user and user.is_authenticated and user.is_operator and not user.is_admin_role:
+            region = (user.assigned_region or "").strip()
+            if not region or target_courier.assigned_region != region:
+                raise PermissionDenied("Faqat o‘z viloyatingiz kuryeriga to‘lov kiritishingiz mumkin.")
         payment = record_courier_payment(
             courier_id=serializer.validated_data["courier_id"],
             amount=serializer.validated_data["amount"],
@@ -386,6 +405,10 @@ class AdminScanHistoryView(APIView):
         logs = ScanHistory.objects.select_related(
             "order", "order_item", "courier", "scanned_by"
         ).order_by("-created_at")
+        user = request.user
+        if user and user.is_authenticated and user.is_operator and not user.is_admin_role:
+            region = (user.assigned_region or "").strip()
+            logs = logs.filter(courier__assigned_region=region) if region else logs.none()
         if courier_id:
             logs = logs.filter(courier_id=courier_id)
         return Response(ScanHistorySerializer(logs[:200], many=True).data)

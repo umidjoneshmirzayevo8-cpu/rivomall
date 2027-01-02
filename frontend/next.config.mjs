@@ -3,6 +3,8 @@ const nextConfig = {
   // Static HTML export — Django serves the output at port 8000
   output: "export",
   trailingSlash: true,
+  poweredByHeader: false,
+  productionBrowserSourceMaps: false,
 
   images: {
     unoptimized: true,          // required for static export

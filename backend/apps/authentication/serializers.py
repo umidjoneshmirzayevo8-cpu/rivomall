@@ -9,7 +9,12 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from apps.common.validators import normalize_phone_number, validate_phone_number
+from django.core.exceptions import ValidationError as DjangoValidationError
+from apps.common.validators import (
+    normalize_phone_number,
+    validate_phone_number,
+    validate_uploaded_image,
+)
 from apps.notifications.services import send_telegram_message
 from apps.orders.region_parser import normalize_canonical_region
 
@@ -257,6 +262,14 @@ class ProfileUpdateSerializer(serializers.Serializer):
     )
     vehicle_number = serializers.CharField(max_length=30, required=False, allow_blank=True)
     is_available = serializers.BooleanField(required=False)
+
+    def validate_avatar(self, value):
+        if value:
+            try:
+                validate_uploaded_image(value)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError(exc.messages) from exc
+        return value
 
     def validate_email(self, value: str | None) -> str | None:
         if not value:

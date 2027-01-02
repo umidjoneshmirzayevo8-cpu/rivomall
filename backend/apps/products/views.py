@@ -257,6 +257,10 @@ class AdminProductViewSet(viewsets.ModelViewSet):
             .select_related("order__user", "order__courier")
             .order_by("-order__created_at", "-created_at")
         )
+        user = request.user
+        if user and user.is_authenticated and user.is_operator and not user.is_admin_role:
+            region = (user.assigned_region or "").strip()
+            items = items.filter(order__delivery_region=region) if region else items.none()
 
         total_quantity = 0
         seen_orders = set()

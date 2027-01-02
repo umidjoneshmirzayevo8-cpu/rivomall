@@ -223,6 +223,7 @@ class CheckoutView(APIView):
     """Place an order from shopping cart or explicit items (Buy Now)."""
 
     permission_classes = (IsAuthenticated,)
+    throttle_scope = "checkout"
 
     @extend_schema(
         tags=["Orders - Customer"],
